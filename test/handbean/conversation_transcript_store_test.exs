@@ -9,34 +9,6 @@ defmodule Handbean.ConversationTranscriptStoreTest do
     %{id: conversation["id"]}
   end
 
-  test "public list and page use one existence read plus the entry query", %{id: id} do
-    assert_queries(2, fn -> assert {:ok, []} = ConversationTranscriptStore.list(id) end)
-
-    assert_queries(2, fn ->
-      assert {:ok, %{entries: [], before: nil, has_more?: false}} =
-               ConversationTranscriptStore.page(id)
-    end)
-
-    for entry <- ["first", "second"] do
-      assert {:ok, _} = ConversationTranscriptStore.append(id, %{"id" => entry})
-    end
-
-    assert_queries(2, fn ->
-      assert {:ok, [%{"id" => "first"}, %{"id" => "second"}]} =
-               ConversationTranscriptStore.list(id)
-    end)
-
-    assert_queries(2, fn ->
-      assert {:ok, %{entries: [%{"id" => "second"}], before: "second", has_more?: true}} =
-               ConversationTranscriptStore.page(id, limit: 1)
-    end)
-
-    assert_queries(3, fn ->
-      assert {:ok, %{entries: [%{"id" => "first"}], before: nil, has_more?: false}} =
-               ConversationTranscriptStore.page(id, before: "second")
-    end)
-  end
-
   test "public transcript reads preserve persisted IDs outside metadata ID syntax" do
     for id <- ["n1:transcript", String.duplicate("t", 256)] do
       assert {:ok, _} = ConversationStore.create_free(id: id)

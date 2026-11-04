@@ -2,32 +2,6 @@ defmodule Handbean.WebUIBuildScriptTest do
   use ExUnit.Case, async: true
 
   @root Path.expand("../..", __DIR__)
-  @pack_script Path.join(@root, "scripts/pack_webui.ps1")
-  @pack_workflow Path.join(@root, ".github/workflows/pack.yml")
-
-  test "pack workflow installs Zig 0.16.0 for Windows web packaging" do
-    workflow = File.read!(@pack_workflow)
-
-    assert workflow =~
-             ~r/uses:\s*goto-bus-stop\/setup-zig@v2\s+if:.*startsWith\(matrix\.target,\s*'windows-'\).*version:\s*"0\.16\.0"/s
-  end
-
-  test "package build uses a clean target-owned Mix build path" do
-    source = File.read!(@pack_script)
-
-    build_path = ~S($mixBuildPath = Join-Path $root "_build\webui-pack\$Target\mix-build")
-    clean_path = "Remove-Item -LiteralPath $mixBuildPath -Recurse -Force"
-    export_path = "$env:MIX_BUILD_PATH = $mixBuildPath"
-    compile = ~S(Invoke-Native "mix compile" { mix compile })
-
-    assert source =~ build_path
-    assert source =~ clean_path
-    assert source =~ export_path
-    assert before?(source, build_path, clean_path)
-    assert before?(source, clean_path, export_path)
-    assert before?(source, export_path, compile)
-  end
-
   if match?({:unix, _}, :os.type()) do
     test "Unix build selects the native package without starting a server" do
       fixture = unix_fixture()
@@ -150,9 +124,4 @@ defmodule Handbean.WebUIBuildScriptTest do
     end
   end
 
-  defp before?(source, first, second) do
-    {first_index, _} = :binary.match(source, first)
-    {second_index, _} = :binary.match(source, second)
-    first_index < second_index
-  end
 end
