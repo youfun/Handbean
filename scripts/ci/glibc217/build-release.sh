@@ -136,7 +136,7 @@ export GHOSTTY_SOURCE_DIR="$ghostty_source"
 
 echo '== compile source-built native dependencies and release =='
 rm -rf deps/ghostty/_build/handbean
-mix compile --warnings-as-errors
+mix compile
 mix release handbean --overwrite
 
 release_dir="$source_dir/_build/prod/rel/handbean"

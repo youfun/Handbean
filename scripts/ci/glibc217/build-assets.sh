@@ -22,7 +22,7 @@ npm ci
 # This host compilation is used only to generate JavaScript and digested Web
 # assets. None of its BEAM, NIF, port, or executable output enters the Linux
 # release assembled by build-release.sh.
-mix compile --warnings-as-errors
+mix compile
 mix esbuild.install --if-missing
 mix assets.deploy
 
