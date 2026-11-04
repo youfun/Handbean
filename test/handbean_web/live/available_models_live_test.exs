@@ -40,6 +40,58 @@ defmodule HandbeanWeb.AvailableModelsLiveTest do
     refute has_element?(view, "button[phx-click='clear_error']")
   end
 
+  test "sets a legacy provider with a nameless model as default", %{conn: conn} do
+    path = ModelConfig.config_file_path()
+    assert :ok = ModelConfig.ensure_config()
+    config = path |> File.read!() |> Handbean.JSON.decode!()
+
+    legacy_provider = %{
+      "name" => "mg",
+      "api" => "openai-responses",
+      "baseUrl" => "https://example.test/v1",
+      "models" => [
+        %{
+          "id" => "cursor/gemini-4-argon",
+          "reasoning" => true,
+          "reasoningLevels" => ["low", "high"]
+        }
+      ]
+    }
+
+    config = put_in(config, ["providers", "mg"], legacy_provider)
+    File.write!(path, Handbean.JSON.encode!(config))
+
+    {:ok, view, _html} =
+      live_isolated(conn, HandbeanWeb.AvailableModelsLive, session: %{"embedded" => "true"})
+
+    view
+    |> element("button[phx-click='select_provider'][phx-value-id='mg']")
+    |> render_click()
+
+    view |> element("input[phx-click='toggle_default_provider']") |> render_click()
+
+    persisted = path |> File.read!() |> Handbean.JSON.decode!()
+    assert persisted["defaultProvider"] == "mg"
+    assert persisted["defaultModel"] == "cursor/gemini-4-argon"
+
+    assert get_in(persisted, ["providers", "mg", "models", Access.at(0), "name"]) ==
+             "cursor/gemini-4-argon"
+
+    {:ok, reloaded_view, _html} =
+      live_isolated(conn, HandbeanWeb.AvailableModelsLive, session: %{"embedded" => "true"})
+
+    reloaded_view
+    |> element("button[phx-click='select_provider'][phx-value-id='mg']")
+    |> render_click()
+
+    assert has_element?(
+             reloaded_view,
+             "label.settings-toggle input[type='checkbox'][disabled]"
+           )
+
+    refute has_element?(reloaded_view, "button[phx-click='clear_error']")
+  end
+
   test "llm_db autofills provider defaults from the provider id", %{conn: conn} do
     {:ok, view, _html} =
       live_isolated(conn, HandbeanWeb.AvailableModelsLive, session: %{"embedded" => "true"})
@@ -93,6 +145,7 @@ defmodule HandbeanWeb.AvailableModelsLiveTest do
     assert provider["name"] == "Moonshot AI (China)"
     assert Enum.any?(provider["models"], &(&1["id"] == "remote-model"))
     assert provider["baseUrl"] == "https://api.moonshot.cn/v1"
+    assert provider["api"] == "openai-chat-completions"
   end
 
   test "llm_db autofills model defaults from the model id", %{conn: conn} do
@@ -530,6 +583,58 @@ defmodule HandbeanWeb.AvailableModelsLiveTest do
       |> render_click()
 
     refute html =~ "https://cursor.com/loginDeepControl"
+  end
+
+  test "provider forms offer one chat completions type", %{conn: conn} do
+    :ok =
+      ModelConfig.add_provider("chat-provider", %{
+        "name" => "Chat provider",
+        "api" => "openai-chat-completions",
+        "baseUrl" => "https://example.test/v1",
+        "models" => []
+      })
+
+    {:ok, view, _html} =
+      live_isolated(conn, HandbeanWeb.AvailableModelsLive, session: %{"embedded" => "true"})
+
+    view |> element(~s|button[phx-click="open_add_provider"]|) |> render_click()
+
+    assert has_element?(
+             view,
+             ~s|select[name="add_provider[api]"] option[value="openai-chat-completions"]|
+           )
+
+    refute has_element?(
+             view,
+             ~s|select[name="add_provider[api]"] option[value="openai-compatible"]|
+           )
+
+    refute has_element?(view, ~s|select[name="add_provider[api]"] option[value="custom"]|)
+    view |> element(~s|button[phx-click="close_add_provider"]|) |> render_click()
+
+    view
+    |> element(~s|button[phx-click="select_provider"][phx-value-id="chat-provider"]|)
+    |> render_click()
+
+    view
+    |> element(~s|button[phx-click="open_edit_provider"][phx-value-id="chat-provider"]|)
+    |> render_click()
+
+    assert has_element?(
+             view,
+             ~s|select[name="edit_provider[api]"] option[value="openai-chat-completions"][selected]|
+           )
+
+    refute has_element?(
+             view,
+             ~s|select[name="edit_provider[api]"] option[value="openai-compatible"]|
+           )
+
+    refute has_element?(view, ~s|select[name="edit_provider[api]"] option[value="custom"]|)
+
+    render_submit(view, "submit_edit_provider", %{"edit_provider" => %{"name" => "Updated"}})
+    config = ModelConfig.config_file_path() |> File.read!() |> Handbean.JSON.decode!()
+    assert get_in(config, ["providers", "chat-provider", "api"]) == "openai-chat-completions"
   end
 
   test "editing provider preserves api type when submit params are partial", %{conn: conn} do

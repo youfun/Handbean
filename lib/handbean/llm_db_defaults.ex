@@ -834,7 +834,7 @@ defmodule Handbean.LlmDbDefaults do
   defp api_type_for(:stepfun), do: "stepfun-step-plan"
   defp api_type_for(:ollama_cloud), do: "ollama-cloud"
   defp api_type_for(:opencode_go), do: "opencode-go"
-  defp api_type_for(_provider), do: "openai-compatible"
+  defp api_type_for(_provider), do: "openai-chat-completions"
 
   defp runtime_provider_for(:openai), do: "openai"
   defp runtime_provider_for(:anthropic), do: "anthropic"

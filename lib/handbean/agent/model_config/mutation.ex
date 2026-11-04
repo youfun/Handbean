@@ -487,7 +487,7 @@ defmodule Handbean.Agent.ModelConfig.Mutation do
       case File.read(path) do
         {:ok, content} ->
           case Handbean.JSON.decode(content) do
-            {:ok, json} when is_map(json) -> {:ok, json}
+            {:ok, json} when is_map(json) -> {:ok, backfill_legacy_model_names(json)}
             {:ok, _} -> {:error, "Config must be a JSON object"}
             {:error, reason} -> {:error, "Failed to parse config: #{inspect(reason)}"}
           end
@@ -499,6 +499,36 @@ defmodule Handbean.Agent.ModelConfig.Mutation do
       {:ok, %{"defaultProvider" => "", "providers" => %{}}}
     end
   end
+
+  # Older and externally-authored catalogs may omit a model display name. The
+  # loader already uses the model id as its fallback, so canonicalize that
+  # legacy shape before applying a mutation. Full writes and newly-added models
+  # still have to provide an explicit name and pass the normal validation path.
+  defp backfill_legacy_model_names(%{"providers" => providers} = config)
+       when is_map(providers) do
+    providers =
+      Map.new(providers, fn {provider_id, provider} ->
+        {provider_id, backfill_legacy_provider_model_names(provider)}
+      end)
+
+    Map.put(config, "providers", providers)
+  end
+
+  defp backfill_legacy_model_names(config), do: config
+
+  defp backfill_legacy_provider_model_names(%{"models" => models} = provider)
+       when is_list(models) do
+    Map.put(provider, "models", Enum.map(models, &backfill_legacy_model_name/1))
+  end
+
+  defp backfill_legacy_provider_model_names(provider), do: provider
+
+  defp backfill_legacy_model_name(%{"id" => id} = model)
+       when is_binary(id) and id != "" do
+    Map.put_new(model, "name", id)
+  end
+
+  defp backfill_legacy_model_name(model), do: model
 
   defp atomic_write(path, content) do
     tmp_path = "#{path}.tmp.#{System.unique_integer([:positive])}"

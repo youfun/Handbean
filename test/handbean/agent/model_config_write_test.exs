@@ -684,6 +684,42 @@ defmodule Handbean.Agent.ModelConfigWriteTest do
     end
   end
 
+  describe "set_default_provider/1" do
+    test "canonicalizes a legacy model without a name when setting the default provider" do
+      File.write!(
+        config_path(),
+        Jason.encode!(%{
+          "defaultProvider" => "current",
+          "defaultModel" => "current-model",
+          "providers" => %{
+            "current" => %{
+              "api" => "openai-responses",
+              "models" => [%{"id" => "current-model", "name" => "Current Model"}]
+            },
+            "mg" => %{
+              "api" => "openai-responses",
+              "models" => [
+                %{
+                  "id" => "cursor/gemini-4-argon",
+                  "reasoning" => true,
+                  "reasoningLevels" => ["low", "high"]
+                }
+              ]
+            }
+          }
+        })
+      )
+
+      assert :ok = ModelConfig.set_default_provider("mg")
+      assert {:ok, config} = ModelConfig.read_config()
+      assert config["defaultProvider"] == "mg"
+      assert config["defaultModel"] == "cursor/gemini-4-argon"
+
+      assert get_in(config, ["providers", "mg", "models", Access.at(0), "name"]) ==
+               "cursor/gemini-4-argon"
+    end
+  end
+
   describe "remove_model/2" do
     setup do
       initial = %{
