@@ -29,7 +29,7 @@ defmodule ExFff.MixProject do
 
   defp aliases do
     [
-      precommit: ["compile --warnings-as-errors", "format", "test"]
+      precommit: ["compile --warnings-as-errors", "test"]
     ]
   end
 end
