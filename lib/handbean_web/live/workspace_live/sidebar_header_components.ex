@@ -153,7 +153,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarHeaderComponents do
       </span>
     </div>
     <nav
-      :if={not @show_schedules && @mobile_chat_scope != :free}
+      :if={not @show_schedules}
       class="mobile-workspace-tabs"
       aria-label={gettext("Workspace")}
     >
@@ -170,10 +170,14 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarHeaderComponents do
           {view, label} <- [
             {"changes", gettext("Changes")},
             {"files", gettext("Files")},
+            {"artifacts", gettext("Artifacts")},
             {"terminal", gettext("Terminal")}
           ]
         }
-        :if={view != "terminal" || @terminal_available?}
+        :if={
+          (@mobile_chat_scope != :free || view == "artifacts") &&
+            (view != "terminal" || @terminal_available?)
+        }
         id={"mobile-tab-#{view}"}
         type="button"
         phx-click="select_mobile_right_panel_view"

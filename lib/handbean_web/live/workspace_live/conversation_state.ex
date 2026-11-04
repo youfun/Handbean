@@ -7,6 +7,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
   require Logger
 
   alias HandbeanWeb.WorkspaceLive.ConversationState.{AutoTitle, EditorState, History}
+  alias HandbeanWeb.WorkspaceLive.Artifacts
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching
   alias HandbeanWeb.WorkspaceLive.ModelSelection
 
@@ -127,6 +128,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
     |> assign(:revert_confirm_change_id, nil)
     |> assign(:revert_message, nil)
     |> load_effective_settings(opts)
+    |> Artifacts.refresh()
   end
 
   def sync_conv_to(socket, opts \\ []) do

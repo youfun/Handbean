@@ -252,12 +252,19 @@ defmodule HandbeanWeb.WorkspaceLive.InputEvents do
   end
 
   def handle("select_right_panel_view", %{"view" => view}, socket)
-      when view in ["changes", "files", "browser"] do
+      when view in ["changes", "files", "browser", "artifacts"] do
     {:noreply, WorkspaceNavigation.select_panel(socket, view)}
   end
 
   def handle("select_right_panel_view", %{"view" => "terminal"}, socket) do
     {:noreply, WorkspaceNavigation.show_terminal(socket)}
+  end
+
+  def handle("select_mobile_right_panel_view", %{"view" => "artifacts"}, socket) do
+    {:noreply,
+     socket
+     |> WorkspaceNavigation.select_panel("artifacts")
+     |> assign(:mobile_right_panel_open, true)}
   end
 
   def handle("select_mobile_right_panel_view", %{"view" => "changes"}, socket) do

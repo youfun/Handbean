@@ -19,6 +19,7 @@ defmodule HandbeanWeb.WorkspaceLive do
   require Logger
 
   alias HandbeanWeb.WorkspaceLive.Approval
+  alias HandbeanWeb.WorkspaceLive.Artifacts
   alias HandbeanWeb.WorkspaceLive.Composer
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching
   alias HandbeanWeb.WorkspaceLive.{CliSelection, ModelSelection}
@@ -484,6 +485,40 @@ defmodule HandbeanWeb.WorkspaceLive do
   def handle_event("reveal_in_file_manager", params, socket),
     do: InputEvents.handle("reveal_in_file_manager", params, socket)
 
+  def handle_event(event, params, socket)
+      when event in [
+             "artifact_create",
+             "artifact_open",
+             "artifact_mode",
+             "artifact_draft",
+             "artifact_restore",
+             "artifact_save",
+             "artifact_confirm_merge",
+             "artifact_task",
+             "artifact_ask_agent"
+           ] do
+    cond do
+      is_nil(socket.assigns[:new_conversation_draft]) ->
+        {:noreply, Artifacts.handle(event, params, socket)}
+
+      event == "artifact_create" ->
+        case ConversationRouting.materialize_free_draft(socket) do
+          {:ok, socket} ->
+            {:noreply,
+             Artifacts.handle(event, params, socket)
+             |> assign(:right_panel_view, :artifacts)
+             |> assign(:right_panel_collapsed, false)
+             |> assign(:mobile_right_panel_open, true)}
+
+          {:error, socket} ->
+            {:noreply, socket}
+        end
+
+      true ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_event("select_right_panel_view", params, socket),
     do: InputEvents.handle("select_right_panel_view", params, socket)
 
@@ -760,6 +795,9 @@ defmodule HandbeanWeb.WorkspaceLive do
   # ── Agent events ──
 
   @impl true
+  def handle_info({:artifact_updated, payload}, socket) when is_map(payload),
+    do: {:noreply, Artifacts.changed(socket, payload)}
+
   def handle_info({:file_browser_closed} = message, socket),
     do: InfoEvents.handle(message, socket)
 

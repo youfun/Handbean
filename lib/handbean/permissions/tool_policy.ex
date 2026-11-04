@@ -56,7 +56,17 @@ defmodule Handbean.Permissions.ToolPolicy do
   def from_workspace(_workspace_root, checkout_root, overrides, session_allow) do
     %__MODULE__{
       default_mode: :deny,
-      allow: ["mem_*", "web_fetch", "browser", "open_url", "publish_media"],
+      allow: [
+        "mem_*",
+        "web_fetch",
+        "browser",
+        "open_url",
+        "publish_media",
+        "list_artifacts",
+        "read_artifact",
+        "write_artifact",
+        "edit_artifact"
+      ],
       overrides: normalize_overrides(overrides),
       session_allow: string_list(session_allow),
       workspace_root: checkout_root

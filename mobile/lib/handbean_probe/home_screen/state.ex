@@ -69,6 +69,9 @@ defmodule HandbeanProbe.HomeScreen.State do
     work_segments: %{},
     tool_outputs: %{},
     file_diffs: %{},
+    artifact_list: [],
+    artifact_selected: nil,
+    artifact_drafts: %{},
     approval_open: true,
     approval_snapshots: %{},
     approval_export_inflight: nil,
@@ -158,6 +161,8 @@ defmodule HandbeanProbe.HomeScreen.State do
       work_segments: %{},
       tool_outputs: %{},
       file_diffs: %{},
+      artifact_list: [],
+      artifact_selected: nil,
       approval_open: true,
       workspace_panel_tab: :files,
       changes_ui: %{

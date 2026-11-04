@@ -5,6 +5,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
 
   import Phoenix.LiveView
 
+  alias HandbeanWeb.WorkspaceLive.Artifacts
   alias HandbeanWeb.WorkspaceLive.CliSelection
   alias HandbeanWeb.WorkspaceLive.Composer
   alias HandbeanWeb.WorkspaceLive.ConversationState
@@ -175,7 +176,8 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
     {:noreply,
      socket
      |> NewConversationDraft.close()
-     |> Composer.leave_new_conversation()}
+     |> Composer.leave_new_conversation()
+     |> Artifacts.refresh()}
   end
 
   defp prepare_new_conversation_page(%{assigns: %{new_conversation_draft: nil}} = socket),
@@ -231,7 +233,40 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
     {:noreply, push_patch(socket, to: "/w/#{draft.workspace_id}/c/#{conv_id}")}
   end
 
+  def materialize_free_draft(socket) do
+    draft = socket.assigns[:new_conversation_draft]
+
+    if NewConversationDraft.free_draft?(draft) do
+      initialize_model = &NewConversationDraft.apply_model_selection(&1, draft)
+      {socket, conv_id} = create_free_conversation(socket, draft, initialize_model)
+
+      socket =
+        socket
+        |> assign(:input_value, draft.message)
+        |> push_patch(to: "/c/#{conv_id}")
+
+      {:ok, socket}
+    else
+      {:error, socket}
+    end
+  end
+
   defp submit_free_conversation(socket, draft, initialize_model) do
+    {socket, conv_id} = create_free_conversation(socket, draft, initialize_model)
+
+    socket =
+      case Composer.prepare(socket, draft.message, nil) do
+        {:ok, prepared, _dispatch_content, attachments} ->
+          stage_pending_new_conversation_message(prepared, conv_id, draft, attachments)
+
+        {:error, prepared} ->
+          assign(prepared, :input_value, draft.message)
+      end
+
+    {:noreply, push_patch(socket, to: "/c/#{conv_id}")}
+  end
+
+  defp create_free_conversation(socket, draft, initialize_model) do
     {socket, conv_id} =
       ConversationSwitching.new_free_conversation(socket,
         permission_mode: draft.permission_mode,
@@ -251,16 +286,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
       |> assign(:input_value, "")
       |> assign(:permission_mode, draft.permission_mode)
 
-    socket =
-      case Composer.prepare(socket, draft.message, nil) do
-        {:ok, prepared, _dispatch_content, attachments} ->
-          stage_pending_new_conversation_message(prepared, conv_id, draft, attachments)
-
-        {:error, prepared} ->
-          assign(prepared, :input_value, draft.message)
-      end
-
-    {:noreply, push_patch(socket, to: "/c/#{conv_id}")}
+    {socket, conv_id}
   end
 
   defp attach_created_conversation(socket, ws_id, _opts \\ []) do

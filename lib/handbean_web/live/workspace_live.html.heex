@@ -66,6 +66,7 @@
     <% else %>
       <.chat_panel
         add_project_form={@add_project_form}
+        artifacts={@artifacts}
         available_clis={@available_clis}
         available_models={@available_models}
         available_reasoning_levels={@available_reasoning_levels}
@@ -117,6 +118,8 @@
       />
       <.workspace_panel
         active_file={@active_file}
+        artifacts={@artifacts}
+        new_conversation_draft={@new_conversation_draft}
         editor_files={@editor_files}
         file_preview={@file_preview}
         preview_line={@preview_line}

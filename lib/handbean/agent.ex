@@ -243,6 +243,10 @@ defmodule Handbean.Agent do
   def free_chat_tools do
     base = [
       Handbean.Tool.Builtin.WebFetch,
+      Handbean.Tool.Builtin.ListArtifacts,
+      Handbean.Tool.Builtin.ReadArtifact,
+      Handbean.Tool.Builtin.WriteArtifact,
+      Handbean.Tool.Builtin.EditArtifact,
       Handbean.Tool.Builtin.Browser,
       Handbean.Tool.Builtin.OpenUrl,
       Handbean.Tool.Builtin.PublishMedia,

@@ -4,6 +4,7 @@
 @import "./workspace/conversation.css";
 @import "./workspace/conversation-search.css";
 @import "./workspace/workbench.css";
+@import "./workspace/artifacts.css";
 @import "./workspace/navigation.css";
 @import "./workspace/conversation-actions.css";
 @import "./workspace/mobile.css";

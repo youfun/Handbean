@@ -36,6 +36,13 @@ Object.entries(languages).forEach(([name, definition]) => {
   if (definition) hljs.registerLanguage(name, definition);
 });
 
+export function highlightCodeElement(code) {
+  const language = [...code.classList].find((name) => name.startsWith("language-"))?.slice(9);
+  if (!language || !Object.hasOwn(languages, language) || !languages[language]) return;
+  code.innerHTML = hljs.highlight(code.textContent || "", { language, ignoreIllegals: true }).value;
+  code.classList.add("hljs");
+}
+
 const invalidPath = /[\\\u0000-\u001f\u007f]|^[a-z][a-z\d+.-]*:|^\//i;
 
 // Resolve only workspace-relative references. The server remains responsible for

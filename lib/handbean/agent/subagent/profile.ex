@@ -38,7 +38,7 @@ defmodule Handbean.Agent.Subagent.Profile do
 
   @name_re ~r/^[a-z][a-z0-9_-]{0,39}$/
   @delegation_tools ~w(task task_status advisor list_conversations find_conversation read_conversation get_conversation_status get_conversation_trajectory send_conversation_message reply_to_parent_conversation create_conversation)
-  @write_tools ~w(write edit)
+  @write_tools ~w(write edit write_artifact edit_artifact)
   @max_prompt_bytes 32_000
 
   @doc """
@@ -109,7 +109,7 @@ defmodule Handbean.Agent.Subagent.Profile do
           "Isolated read-only judgment. Cannot modify files, browse, delegate, or authorize actions.",
         system_prompt:
           "You are an isolated read-only advisor. Answer only the asked question. Return a short conclusion, evidence locations, unknowns, and suggestions. Do not modify files, delegate, browse, or request approvals. Your answer is advice, not authorization.",
-        tools: ~w(read grep file_search code_search),
+        tools: ~w(read grep file_search code_search list_artifacts read_artifact),
         mode: :read_only,
         isolation: :shared,
         max_turns: 8,
@@ -130,7 +130,7 @@ defmodule Handbean.Agent.Subagent.Profile do
           base.system_prompt
 
         _ ->
-          "You are an isolated read-only acceptance advisor. Return only JSON with verdict pass, revise, or blocked. A pass requires evidence for every criterion. A revise lists blocking findings with criterion id, evidence location, impact, and fix. A blocked result names the missing evidence or decision. Non-blocking notes do not fail the review. Do not modify files, delegate, browse, or request approvals."
+          "You are an isolated read-only acceptance advisor. Return only JSON with verdict pass, revise, or blocked. A pass requires evidence for every criterion. A revise lists blocking findings with criterion id, evidence location, impact, and fix. A blocked result names the missing evidence or decision, setting blocker_kind (goal_questionable, human_decision, or missing_evidence) and question when user calibration is required. Non-blocking notes do not fail the review. Do not modify files, delegate, browse, or request approvals."
       end
 
     %{base | system_prompt: prompt}

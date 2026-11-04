@@ -111,6 +111,8 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
   end
 
   attr :active_file, :string, required: true
+  attr :artifacts, :map, required: true
+  attr :new_conversation_draft, :any, default: nil
   attr :editor_files, :list, default: []
   attr :file_preview, :any, default: nil
   attr :preview_line, :integer, default: nil
@@ -134,9 +136,24 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
   attr :workspace_tree_error, :any, required: true
 
   def workspace_panel(assigns) do
+    free_draft? =
+      HandbeanWeb.WorkspaceLive.NewConversationDraft.free_draft?(assigns.new_conversation_draft)
+
+    assigns =
+      if assigns.new_conversation_draft do
+        assigns
+        |> assign(:artifacts, %{documents: %{}, selected: nil, mode: :rendered, error: nil})
+        |> assign(:current_conversation_id, nil)
+        |> assign(:right_panel_view, :artifacts)
+        |> assign(:chat_scope, :free)
+      else
+        assigns
+      end
+
+    assigns = assign(assigns, :free_draft?, free_draft?)
+
     ~H"""
     <div
-      :if={@chat_scope != :free}
       id="workspace-panel"
       phx-hook="WorkspacePanel"
       class={[
@@ -151,6 +168,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
       <!-- Workspace panel navigation -->
       <div class="workspace-panel-header border-b flex items-center min-w-0">
         <button
+          :if={@chat_scope != :free}
           type="button"
           phx-click="select_right_panel_view"
           phx-value-view="changes"
@@ -162,6 +180,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
           {gettext("Changes")}
         </button>
         <button
+          :if={@chat_scope != :free}
           type="button"
           phx-click="select_right_panel_view"
           phx-value-view="files"
@@ -170,7 +189,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
           {gettext("Files")}
         </button>
         <button
-          :if={Handbean.Browser.UserSurface.desktop?()}
+          :if={@chat_scope != :free and Handbean.Browser.UserSurface.desktop?()}
           type="button"
           id="workspace-panel-browser"
           phx-click="select_right_panel_view"
@@ -183,7 +202,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
           {gettext("Browser")}
         </button>
         <button
-          :if={@terminal_available?}
+          :if={@chat_scope != :free and @terminal_available?}
           type="button"
           phx-click="select_right_panel_view"
           phx-value-view="terminal"
@@ -194,6 +213,12 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
         >
           {gettext("Terminal")}
         </button>
+        <button
+          type="button"
+          phx-click="select_right_panel_view"
+          phx-value-view="artifacts"
+          class={["workspace-panel-tab", if(@right_panel_view == :artifacts, do: "active", else: "")]}
+        >{gettext("Artifacts")}</button>
         <span class="workspace-panel-label truncate">{@workspace_label}</span>
         <button
           :if={!@right_panel_collapsed}
@@ -241,8 +266,15 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
         </button>
       </div>
 
+      <HandbeanWeb.WorkspaceLive.ArtifactComponents.panel
+        :if={@right_panel_view == :artifacts}
+        state={@artifacts}
+        conversation_id={@current_conversation_id}
+        free_draft?={@free_draft?}
+      />
+
       <div
-        :if={@right_panel_view == :changes}
+        :if={@chat_scope != :free and @right_panel_view == :changes}
         id="workspace-changes"
         class="workspace-changes-view flex-1 min-h-0 overflow-auto"
         data-checkout-path={@workspace_root}
@@ -263,7 +295,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
       </div>
 
       <div
-        :if={@right_panel_view == :files}
+        :if={@chat_scope != :free and @right_panel_view == :files}
         id="workspace-files"
         class="workspace-files-view flex-1 min-h-0 flex flex-col"
         data-checkout-path={@workspace_root}
@@ -350,7 +382,10 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
       </div>
 
       <div
-        :if={Handbean.Browser.UserSurface.desktop?() and @right_panel_view == :browser}
+        :if={
+          @chat_scope != :free and Handbean.Browser.UserSurface.desktop?() and
+            @right_panel_view == :browser
+        }
         class="flex-1 min-h-0"
       >
         <.live_component
@@ -361,7 +396,10 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceComponents do
         />
       </div>
 
-      <div :if={@terminal_available? and @right_panel_view == :terminal} class="flex-1 min-h-0">
+      <div
+        :if={@chat_scope != :free and @terminal_available? and @right_panel_view == :terminal}
+        class="flex-1 min-h-0"
+      >
         <.live_component
           module={HandbeanWeb.Live.TerminalPanel}
           id="terminal-panel"

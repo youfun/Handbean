@@ -190,10 +190,34 @@ defmodule HandbeanWeb.WorkspaceLive.ChatTimelineComponents do
     """
   end
 
+  defp artifact_card(%{"tool_name" => name, "output" => output}, conversation_id, documents)
+       when name in ["write_artifact", "edit_artifact"] and is_binary(output) do
+    with {:ok,
+          %{
+            "id" => id,
+            "conversation_id" => ^conversation_id,
+            "title" => title,
+            "revision" => revision,
+            "open" => open
+          } = card} <- Handbean.JSON.decode(output),
+         true <-
+           is_binary(id) and is_binary(title) and is_integer(revision) and revision > 0 and
+             open == "artifact:" <> id,
+         %{server: artifact} <- documents[id],
+         true <- artifact.conversation_id == conversation_id and revision <= artifact.revision do
+      Map.put(card, "title", artifact.title)
+    else
+      _ -> nil
+    end
+  end
+
+  defp artifact_card(_, _, _), do: nil
+
   defp report_availability_label(:available), do: gettext("Report available")
   defp report_availability_label(:failed), do: gettext("Report failed")
   defp report_availability_label(_), do: gettext("Report unavailable")
 
+  attr :artifacts, :map, required: true
   attr :current_assistant_entry_id, :any, required: true
   attr :current_conversation_id, :any, required: true
   attr :current_workspace_id, :any, required: true
@@ -421,6 +445,14 @@ defmodule HandbeanWeb.WorkspaceLive.ChatTimelineComponents do
               </div>
             </div>
 
+            <% artifact_card = artifact_card(entry, @current_conversation_id, @artifacts.documents) %>
+            <div :if={artifact_card} class="artifact-result-card rounded border border-edge px-3 py-2">
+              <strong>{artifact_card["title"]}</strong>
+              <span>{gettext("Revision %{revision}", revision: artifact_card["revision"])}</span>
+              <button type="button" phx-click="artifact_open" phx-value-id={artifact_card["id"]}>{gettext(
+                "Open Artifact"
+              )}</button>
+            </div>
             <div
               :if={entry["content_type"] == "tool"}
               class={[

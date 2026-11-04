@@ -25,6 +25,7 @@ defmodule HandbeanProbe.HomeScreen do
 
   alias HandbeanProbe.HomeScreen.{
     AppSettings,
+    Artifacts,
     Async,
     UiSettings,
     Chat,
@@ -190,6 +191,48 @@ defmodule HandbeanProbe.HomeScreen do
         socket
     end
   end
+
+  # conversation documents
+  defp dispatch({:tap, {:artifacts_open, _, _, _, _, _}} = msg, socket),
+    do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:tap, action} = msg, %{assigns: %{page: :artifacts}} = socket)
+       when action in [:artifacts_refresh, :artifact_list],
+       do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:tap, {:artifact_new, _}} = msg, %{assigns: %{page: :artifacts}} = socket),
+    do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:tap, {action, _, _}} = msg, %{assigns: %{page: :artifacts}} = socket)
+       when action == :artifact_open,
+       do: Artifacts.handle(msg, socket)
+
+  defp dispatch(
+         {:tap, {action, _, _, _}} = msg,
+         %{assigns: %{page: :artifacts}} = socket
+       )
+       when action in [:artifact_rebase, :artifact_save],
+       do: Artifacts.handle(msg, socket)
+
+  defp dispatch(
+         {:tap, {:artifact_late_input, _, _, _, _}} = msg,
+         %{assigns: %{page: :artifacts}} = socket
+       ),
+       do: Artifacts.handle(msg, socket)
+
+  defp dispatch(
+         {:tap, {:artifact_task, _, _, _, _, _}} = msg,
+         %{assigns: %{page: :artifacts}} = socket
+       ),
+       do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:change, {:artifact_field, _, _, _, _}, _} = msg, socket),
+    do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:artifact_updated, _} = msg, socket), do: Artifacts.handle(msg, socket)
+
+  defp dispatch({:conversations_pending_delete, _} = msg, socket),
+    do: Artifacts.handle(msg, socket)
 
   # chat
   defp dispatch({:change, :draft, _} = msg, socket), do: Chat.handle(msg, socket)
@@ -563,8 +606,10 @@ defmodule HandbeanProbe.HomeScreen do
 
   defp dispatch(:conversation_bean_frame, socket), do: Nav.advance_bean(socket)
 
-  defp dispatch({:conversation_updated, _conversation_id} = msg, socket),
-    do: Chat.handle(msg, socket)
+  defp dispatch({:conversation_updated, _conversation_id} = msg, socket) do
+    socket = Chat.handle(msg, socket)
+    Artifacts.handle(msg, socket)
+  end
 
   defp dispatch(_message, socket), do: socket
 

@@ -30,8 +30,19 @@ defmodule Handbean.Agent.Turn.Completion do
   end
 
   def artifact_digest(state) do
-    state.messages
-    |> Enum.map_join("\n", &Message.text/1)
+    message_text = Enum.map_join(state.messages, "\n", &Message.text/1)
+
+    payload =
+      case get_in(state.advisor || %{}, [:goal_artifact_id]) do
+        id when is_binary(id) and id != "" ->
+          rev = get_in(state.advisor || %{}, [:criteria_version]) || 1
+          "#{message_text}\nartifact:#{id}@#{rev}"
+
+        _ ->
+          message_text
+      end
+
+    payload
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end

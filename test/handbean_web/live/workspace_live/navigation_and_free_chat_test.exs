@@ -841,7 +841,7 @@ defmodule HandbeanWeb.WorkspaceLive.NavigationAndFreeChatTest do
 
       refute has_element?(view, "#workspace-panel.mobile-panel-open")
       assert has_element?(view, ".mobile-workspace", "Free chats")
-      refute has_element?(view, ".mobile-workspace-tabs")
+      assert has_element?(view, "#mobile-tab-artifacts", "Artifacts")
       assert html =~ "Start with a message"
       assert has_element?(view, "#new-conversation-composer")
 

@@ -8,6 +8,7 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
 
   alias Handbean.PubSub.{AgentEvent, Projection}
   alias Handbean.Security.PathValidator
+  alias HandbeanWeb.WorkspaceLive.Artifacts
   alias HandbeanWeb.WorkspaceLive.CliSelection
   alias HandbeanWeb.WorkspaceLive.RuntimeProjection.Timeline
 
@@ -538,6 +539,7 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
 
     updated =
       socket
+      |> maybe_refresh_artifacts(entry, status)
       |> assign(:tools_active, tools_active)
       |> project_timeline(entry, persist?: false, trailing_open?: socket.assigns.running)
       |> maybe_project_published_media(payload, status)
@@ -549,6 +551,24 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
       updated
     end
   end
+
+  defp maybe_refresh_artifacts(socket, %{"tool_name" => tool, "output" => output}, :done)
+       when tool in ["write_artifact", "edit_artifact"] and is_binary(output) do
+    with {:ok, %{"id" => id, "conversation_id" => conversation_id, "revision" => revision}} <-
+           Handbean.JSON.decode(output),
+         true <-
+           is_binary(id) and is_binary(conversation_id) and is_integer(revision) and revision > 0 do
+      Artifacts.changed(socket, %{
+        artifact_id: id,
+        conversation_id: conversation_id,
+        revision: revision
+      })
+    else
+      _ -> socket
+    end
+  end
+
+  defp maybe_refresh_artifacts(socket, _entry, _status), do: socket
 
   defp canonical_refresh_path(path, root) when is_binary(root) do
     path

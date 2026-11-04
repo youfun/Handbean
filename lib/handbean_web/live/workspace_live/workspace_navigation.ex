@@ -179,7 +179,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
     end
   end
 
-  def select_panel(socket, view) when view in ["changes", "files", "browser"] do
+  def select_panel(socket, view) when view in ["changes", "files", "browser", "artifacts"] do
     socket
     |> assign(:right_panel_view, String.to_existing_atom(view))
     |> assign(:right_panel_collapsed, false)
@@ -431,6 +431,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
   def enter_free_chat(socket) do
     socket
     |> assign(:chat_scope, :free)
+    |> assign(:right_panel_view, :artifacts)
     |> assign(:right_panel_collapsed, true)
     |> assign(:show_file_drawer, false)
     |> assign(:mobile_right_panel_open, false)

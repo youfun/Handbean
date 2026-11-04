@@ -8,7 +8,7 @@ defmodule HandbeanProbe.HomeScreen.Render do
   use Gettext, backend: HandbeanProbe.Gettext
   import HandbeanProbe.NativeUI
 
-  alias HandbeanProbe.HomeScreen.{Nav, Notice, SettingsHub, Share}
+  alias HandbeanProbe.HomeScreen.{Artifacts, Nav, Notice, SettingsHub, Share}
 
   alias HandbeanProbe.{
     ModelSettings,
@@ -166,7 +166,7 @@ defmodule HandbeanProbe.HomeScreen.Render do
         max_lines: 1,
         ellipsize: "end"
       ),
-      text(gettext("Child conversation"), text_size: 10, text_color: color(:hint))
+      button(gettext("Documents"), Artifacts.entry_action(a))
     ])
   end
 
@@ -182,6 +182,7 @@ defmodule HandbeanProbe.HomeScreen.Render do
         max_lines: 1,
         ellipsize: "end"
       ),
+      button(gettext("Documents"), Artifacts.entry_action(a)),
       if(is_binary(id), do: conversation_more_button(id))
     ])
   end
@@ -306,6 +307,8 @@ defmodule HandbeanProbe.HomeScreen.Render do
     # stay reachable no matter how long the conversation list grows.
     node(:column, [weight: 1, fill_width: true], [history_list] ++ history_drawer_footer(a))
   end
+
+  defp content(%{page: :artifacts} = a), do: Artifacts.render(a)
 
   defp content(%{page: :files} = a),
     do: HandbeanProbe.NativeChanges.render_content(a)
@@ -613,6 +616,7 @@ defmodule HandbeanProbe.HomeScreen.Render do
     ])
   end
 
+  defp page_title(:artifacts), do: gettext("Documents")
   defp page_title(:history), do: gettext("Conversations")
   defp page_title(:schedules), do: gettext("Scheduled tasks")
   defp page_title(:about), do: gettext("About")

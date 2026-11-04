@@ -29,6 +29,8 @@ defmodule Handbean.Permissions.Boundary do
 
   @conversation_operations %{
     "read_conversation" => :read,
+    "list_artifacts" => :read,
+    "read_artifact" => :read,
     "get_conversation_status" => :status,
     "get_conversation_trajectory" => :trajectory,
     "send_conversation_message" => :send
@@ -224,7 +226,9 @@ defmodule Handbean.Permissions.Boundary do
     target_id = input_value(input, "conversation")
     source_workspace_id = value(context, :workspace_id)
 
-    if is_binary(target_id) and target_id != "" do
+    if is_binary(target_id) and target_id != "" and
+         not (name in ["list_artifacts", "read_artifact"] and
+                free_self_artifact_read?(target_id, context, source_workspace_id)) do
       case conversation_target(target_id) do
         {:ok, target} ->
           if target["workspace_id"] == source_workspace_id do
@@ -244,6 +248,12 @@ defmodule Handbean.Permissions.Boundary do
           {:deny, reason}
       end
     end
+  end
+
+  defp free_self_artifact_read?(target_id, context, source_workspace_id) do
+    (target_id == value(context, :conversation_id) and value(context, :chat_scope) == :free) or
+      (target_id == get_in(context, [:delegation_parent, :conversation_id]) and
+         (value(context, :chat_scope) == :free or is_nil(source_workspace_id)))
   end
 
   defp workspace_requirement(name, input, context) do

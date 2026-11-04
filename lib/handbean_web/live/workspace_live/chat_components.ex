@@ -30,6 +30,7 @@ defmodule HandbeanWeb.WorkspaceLive.ChatComponents do
   end
 
   attr :add_project_form, :any, required: true
+  attr :artifacts, :map, required: true
   attr :available_clis, :any, default: []
   attr :available_models, :any, required: true
   attr :available_reasoning_levels, :any, required: true
@@ -106,6 +107,7 @@ defmodule HandbeanWeb.WorkspaceLive.ChatComponents do
         />
       <% else %>
         <ChatTimelineComponents.timeline
+          artifacts={@artifacts}
           current_assistant_entry_id={@current_assistant_entry_id}
           current_conversation_id={@current_conversation_id}
           current_workspace_id={@current_workspace_id}
@@ -153,7 +155,7 @@ defmodule HandbeanWeb.WorkspaceLive.ChatComponents do
     </div>
 
     <button
-      :if={@right_panel_collapsed and @chat_scope != :free}
+      :if={@right_panel_collapsed}
       id="workspace-panel-expand"
       data-workspace-panel-toggle
       phx-click="toggle_right_panel"

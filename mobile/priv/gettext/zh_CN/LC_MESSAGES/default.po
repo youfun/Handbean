@@ -3236,3 +3236,84 @@ msgstr "该直接命令无效或过长。"
 #, elixir-autogen, elixir-format
 msgid "The direct command could not be started."
 msgstr "无法启动该直接命令。"
+
+msgid "Documents"
+msgstr "文档"
+
+msgid "Untitled document"
+msgstr "未命名文档"
+
+msgid "New document"
+msgstr "新建文档"
+
+msgid "No documents yet."
+msgstr "暂无文档。"
+
+msgid "Title"
+msgstr "标题"
+
+msgid "Markdown"
+msgstr "Markdown"
+
+msgid "Save document"
+msgstr "保存文档"
+
+msgid "Preview"
+msgstr "预览"
+
+msgid "Checklist"
+msgstr "待办清单"
+
+msgid "Unsaved draft"
+msgstr "未保存的草稿"
+
+#, elixir-format
+msgid "Version %{version} · Last edited by %{editor}"
+msgstr "版本 %{version} · 最后修改者：%{editor}"
+
+#, elixir-format
+msgid "Draft based on version %{version}"
+msgstr "草稿基于版本 %{version}"
+
+msgid "The document changed elsewhere. Your draft is preserved."
+msgstr "文档已在别处更改，草稿已保留。"
+
+msgid "Latest server version"
+msgstr "服务器最新版本"
+
+msgid "Use the displayed version as the base and keep my draft"
+msgstr "以显示的版本为基础并保留我的草稿"
+
+msgid "An earlier screen sent an edit. Review it before saving."
+msgstr "之前的页面发送了一项编辑，请先检查再保存。"
+
+#, elixir-format
+msgid "Earlier edit: %{field} · version %{version}"
+msgstr "之前的编辑：%{field} · 版本 %{version}"
+
+msgid "This text exceeds the document limit. Shorten it before saving."
+msgstr "文本超过文档大小限制，请缩短后再保存。"
+
+msgid "Use this edit"
+msgstr "使用此编辑"
+
+msgid "Discard this edit"
+msgstr "丢弃此编辑"
+
+msgid "Could not create a conversation. Your message draft is preserved."
+msgstr "无法创建对话，消息草稿已保留。"
+
+msgid "Could not create the document. Your message draft is preserved."
+msgstr "无法创建文档，消息草稿已保留。"
+
+msgid "The conversation or document is unavailable."
+msgstr "对话或文档不可用。"
+
+msgid "Could not save the document. Your draft is preserved."
+msgstr "无法保存文档，草稿已保留。"
+
+msgid "Title must be nonempty, at most 200 characters and at most 1024 UTF-8 bytes. Your draft is preserved."
+msgstr "标题不能为空，最多 200 个字符且 UTF-8 编码不超过 1024 字节。草稿已保留。"
+
+msgid "Document content must be at most 256 KiB. Your draft is preserved."
+msgstr "文档正文不能超过 256 KiB。草稿已保留。"

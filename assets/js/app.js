@@ -2,6 +2,7 @@ import { Socket } from "phoenix";
 import { LiveSocket } from "phoenix_live_view";
 import { hooks as colocatedHooks } from "phoenix-colocated/handbean";
 import { StreamingMarkdown } from "./hooks/streaming_markdown.js";
+import { ArtifactMarkdown, ArtifactEditor } from "./hooks/artifacts.js";
 import { ChatScroll } from "./hooks/chat_scroll.js";
 import { ConversationNav } from "./hooks/conversation_nav.js";
 import { ConversationSearch } from "./hooks/conversation_search.js";
@@ -90,7 +91,7 @@ const MobHook = {
 }
 
 let csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content");
-let Hooks = { ...colocatedHooks, StreamingMarkdown, ChatScroll, ConversationNav, ConversationSearch, ComposerPasteUpload, ComposerSpeech, WorkspacePanel, WorkspaceAddDrop, FilePreview, FileTabs, FileImage, CopyText, ConversationContextMenu, ConversationActivity, ConversationSidebar, LocalWebGPUProbe, GhosttyTerminal, ThemeBridge, MobHook, BrowserSurface, ScheduleCountdown, ModelPicker, BoundSelect };
+let Hooks = { ...colocatedHooks, ArtifactMarkdown, ArtifactEditor, StreamingMarkdown, ChatScroll, ConversationNav, ConversationSearch, ComposerPasteUpload, ComposerSpeech, WorkspacePanel, WorkspaceAddDrop, FilePreview, FileTabs, FileImage, CopyText, ConversationContextMenu, ConversationActivity, ConversationSidebar, LocalWebGPUProbe, GhosttyTerminal, ThemeBridge, MobHook, BrowserSurface, ScheduleCountdown, ModelPicker, BoundSelect };
 
 try {
   let liveSocket = new LiveSocket("/live", Socket, {

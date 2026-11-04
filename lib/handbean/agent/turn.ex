@@ -822,6 +822,7 @@ defmodule Handbean.Agent.Turn do
   end
 
   defp review_before_seal(state, opts, queue) do
+    state = Handbean.Agent.Advisor.sync_state(state, opts)
     digest = Completion.artifact_digest(state)
     request_id = "advisor-review-" <> Ecto.UUID.generate()
 

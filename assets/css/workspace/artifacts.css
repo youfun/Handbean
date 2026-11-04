@@ -1,0 +1,47 @@
+.artifact-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.artifact-list-header, .artifact-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.artifact-list-header strong { margin-right: auto; }
+.artifact-panel button {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: 0.35rem;
+  font-size: 0.8rem;
+}
+.artifact-panel button:hover, .artifact-panel button[aria-pressed="true"] {
+  background: var(--color-surface-hover);
+}
+.artifact-list { display: flex; gap: 0.35rem; overflow-x: auto; padding: 0.5rem 0.75rem; }
+.artifact-list button { flex: 0 0 auto; }
+.artifact-document { display: flex; flex-direction: column; overflow: hidden; }
+.artifact-toolbar { font-size: 0.75rem; color: var(--color-text-secondary); }
+.artifact-toolbar span { margin-right: auto; }
+.artifact-notice { padding: 0.5rem 0.75rem; color: var(--color-text-secondary); font-size: 0.8rem; }
+.artifact-error, .artifact-conflict { padding: 0.75rem; color: var(--color-error); font-size: 0.8rem; }
+.artifact-conflict { overflow: auto; max-height: 45%; }
+.artifact-latest { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; }
+.artifact-result-card { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+.artifact-result-card button { margin-left: auto; text-decoration: underline; }
+.artifact-editor { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 0.5rem; padding: 0.75rem; }
+.artifact-editor label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; }
+.artifact-editor input, .artifact-editor textarea { width: 100%; padding: 0.5rem; border: 1px solid var(--color-border); border-radius: 0.35rem; background: var(--color-surface); }
+.artifact-editor .artifact-content-label { flex: 1; min-height: 0; }
+.artifact-editor textarea { flex: 1; min-height: 8rem; resize: none; font-family: var(--font-mono, monospace); }
+.artifact-editor button { align-self: flex-start; }
+.artifact-editor small { color: var(--color-text-secondary); }
+.artifact-task-label { display: flex; align-items: center; gap: 0.5rem; min-width: 24px; min-height: 44px; cursor: pointer; }
+.artifact-task-label input[type="checkbox"] { width: 24px; height: 24px; flex: 0 0 24px; }
+.artifact-task-label span { min-width: 0; overflow-wrap: anywhere; }
+.artifact-preview { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }

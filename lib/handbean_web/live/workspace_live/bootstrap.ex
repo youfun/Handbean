@@ -149,7 +149,7 @@ defmodule HandbeanWeb.WorkspaceLive.Bootstrap do
         if(FileManager.available?(), do: FileManager.kind(), else: nil)
       )
       |> assign(:show_terminal, false)
-      |> assign(:right_panel_view, :files)
+      |> assign(:right_panel_view, if(boot.chat_scope == :free, do: :artifacts, else: :files))
       |> assign(:workspace_tree, %{})
       |> assign(:expanded_workspace_dirs, MapSet.new())
       |> assign(:workspace_tree_error, nil)

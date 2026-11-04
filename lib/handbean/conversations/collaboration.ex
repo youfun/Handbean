@@ -15,7 +15,7 @@ defmodule Handbean.Conversations.Collaboration do
   # further-delegation tools stay off this list.
   @read_tools ~w(
     read file_search grep code_search web_fetch skill tool_search mem_recall
-    list_models list_conversations find_conversation search_conversations read_conversation
+    list_models list_conversations list_artifacts read_artifact find_conversation search_conversations read_conversation
     get_conversation_status get_conversation_trajectory reply_to_parent_conversation
     send_conversation_message
   )
