@@ -5,6 +5,10 @@ defmodule Handbean.Conversations.Search do
 
   @cursor_salt "conversation-entry-search-page"
   @kinds ~w(user assistant tool system)
+  @meta_search_tools ~w(search_conversations read_conversation get_conversation_trajectory find_conversation list_conversations)
+  @bm25_k1 1.2
+  @bm25_b 0.75
+  @bm25_avgdl 400.0
 
   def search(input, context) do
     with {:ok, source} <- Conversations.identity(context),
@@ -54,7 +58,7 @@ defmodule Handbean.Conversations.Search do
              exclude_conversation_id: source["id"],
              exclude_run_id: current_run_id(context)
            ) do
-      matches = project_matches(rows, query)
+      matches = project_matches(rows, query, tool_name)
       snapshot = snapshot(matches)
       binding = binding(source, current_run_id(context), filters)
 
@@ -83,13 +87,13 @@ defmodule Handbean.Conversations.Search do
       :error ->
         {:ok, nil}
 
+      {:ok, nil} ->
+        {:ok, nil}
+
       {:ok, value} ->
-        with {:ok, value} <- Conversations.text(%{key => value}, key, nil, max),
-             true <- value != "" do
-          {:ok, value}
-        else
-          false -> {:error, :invalid_input}
-          error -> error
+        with {:ok, value} <- Conversations.text(%{key => value}, key, nil, max) do
+          trimmed = String.trim(value)
+          {:ok, if(trimmed == "", do: nil, else: value)}
         end
     end
   end
@@ -99,14 +103,24 @@ defmodule Handbean.Conversations.Search do
       :error ->
         {:ok, nil, nil}
 
+      {:ok, nil} ->
+        {:ok, nil, nil}
+
       {:ok, value} ->
         with {:ok, value} <-
-               Conversations.text(%{"updated_after" => value}, "updated_after", nil, 40),
-             {:ok, datetime, _offset} <- DateTime.from_iso8601(value) do
-          datetime = DateTime.truncate(datetime, :microsecond)
-          {:ok, datetime, DateTime.to_iso8601(datetime)}
-        else
-          _ -> {:error, :invalid_input}
+               Conversations.text(%{"updated_after" => value}, "updated_after", nil, 40) do
+          if String.trim(value) == "" do
+            {:ok, nil, nil}
+          else
+            case DateTime.from_iso8601(value) do
+              {:ok, datetime, _offset} ->
+                datetime = DateTime.truncate(datetime, :microsecond)
+                {:ok, datetime, DateTime.to_iso8601(datetime)}
+
+              _ ->
+                {:error, :invalid_input}
+            end
+          end
         end
     end
   end
@@ -169,17 +183,106 @@ defmodule Handbean.Conversations.Search do
     }
   end
 
-  defp project_matches(rows, query) do
-    rows
-    |> Enum.reduce([], fn row, matches ->
-      values = searchable_values(row.entry)
+  defp project_matches(rows, query, explicit_tool_name) do
+    tokens = rank_tokens(query)
+    terms = tokens |> Enum.map(&String.downcase/1) |> Enum.uniq()
 
-      case Enum.find(values, &literal_contains?(&1, query)) do
-        nil -> matches
-        matched -> [project_match(row, matched, query) | matches]
+    candidates =
+      rows
+      |> Enum.with_index()
+      |> Enum.reduce([], fn {row, index}, acc ->
+        values = searchable_values(row.entry)
+
+        case Enum.find(values, &literal_contains?(&1, query)) do
+          nil ->
+            acc
+
+          matched ->
+            corpus = Enum.join(values, "\n") |> String.downcase()
+            doc_len = max(String.length(matched), 1)
+            weight = meta_tool_weight(row.entry, explicit_tool_name)
+
+            [
+              %{
+                row: row,
+                index: index,
+                matched: matched,
+                corpus: corpus,
+                doc_len: doc_len,
+                weight: weight
+              }
+              | acc
+            ]
+        end
+      end)
+      |> Enum.reverse()
+
+    rank_and_project(candidates, query, tokens, terms)
+  end
+
+  defp rank_tokens(query) when is_binary(query) do
+    case String.split(query, ~r/\s+/u, trim: true) do
+      [] -> [query]
+      tokens -> Enum.uniq(tokens)
+    end
+  end
+
+  defp rank_and_project([], _query, _tokens, _terms), do: []
+
+  defp rank_and_project(candidates, query, tokens, terms) do
+    doc_count = length(candidates)
+
+    df =
+      Map.new(terms, fn term ->
+        {term, Enum.count(candidates, &String.contains?(&1.corpus, term))}
+      end)
+
+    candidates
+    |> Enum.sort_by(fn candidate ->
+      score = bm25_score(candidate, terms, df, doc_count) * candidate.weight
+      {-round(score * 1_000), candidate.index}
+    end)
+    |> Enum.map(fn candidate ->
+      project_match(candidate.row, candidate.matched, query, tokens)
+    end)
+  end
+
+  defp bm25_score(candidate, terms, df, doc_count) do
+    Enum.reduce(terms, 0.0, fn term, acc ->
+      tf = count_occurrences(candidate.corpus, term, 20)
+
+      if tf == 0 do
+        acc
+      else
+        term_df = Map.get(df, term, 1)
+        idf = :math.log(1.0 + max(doc_count - term_df, 0) / (term_df + 0.5)) + 1.0
+
+        tf_norm =
+          tf * (@bm25_k1 + 1.0) /
+            (tf + @bm25_k1 * (1.0 - @bm25_b + @bm25_b * (candidate.doc_len / @bm25_avgdl)))
+
+        acc + idf * tf_norm
       end
     end)
-    |> Enum.reverse()
+  end
+
+  defp count_occurrences(_haystack, "", _cap), do: 0
+
+  defp count_occurrences(haystack, needle, cap) do
+    case :binary.matches(haystack, needle) do
+      matches -> min(length(matches), cap)
+    end
+  end
+
+  defp meta_tool_weight(entry, explicit_tool_name) do
+    tool_name = entry["tool_name"]
+
+    if is_binary(tool_name) and tool_name in @meta_search_tools and
+         explicit_tool_name != tool_name do
+      0.35
+    else
+      1.0
+    end
   end
 
   defp searchable_values(entry) do
@@ -198,7 +301,7 @@ defmodule Handbean.Conversations.Search do
     |> Enum.map(&sanitize_text/1)
   end
 
-  defp project_match(row, matched, query) do
+  defp project_match(row, matched, query, tokens) do
     entry = row.entry
     kind = record_kind(entry)
 
@@ -217,7 +320,7 @@ defmodule Handbean.Conversations.Search do
       file_path: entry |> file_path() |> bound_optional_value(1_000),
       created_at: entry["created_at"],
       updated_at: entry["updated_at"],
-      snippet: snippet(matched, query)
+      snippet: snippet(matched, query, tokens)
     }
     |> drop_nil_values()
   end
@@ -261,19 +364,35 @@ defmodule Handbean.Conversations.Search do
     String.contains?(String.downcase(value), String.downcase(query))
   end
 
-  defp snippet(value, query) do
+  defp snippet(value, query, tokens) do
     downcased = String.downcase(value)
-    needle = String.downcase(query)
 
     start =
-      case :binary.match(downcased, needle) do
-        {byte_offset, _length} -> max(original_codepoint_offset(value, byte_offset) - 100, 0)
+      case match_byte_offset(downcased, query, tokens) do
+        {:ok, byte_offset} -> max(original_codepoint_offset(value, byte_offset) - 100, 0)
         :nomatch -> 0
       end
 
     value
     |> String.slice(start, 300)
     |> bound_text(300)
+  end
+
+  defp match_byte_offset(downcased, query, tokens) do
+    case :binary.match(downcased, String.downcase(query)) do
+      {byte_offset, _length} ->
+        {:ok, byte_offset}
+
+      :nomatch ->
+        tokens
+        |> Enum.sort_by(&(-String.length(&1)))
+        |> Enum.find_value(:nomatch, fn token ->
+          case :binary.match(downcased, String.downcase(token)) do
+            {byte_offset, _length} -> {:ok, byte_offset}
+            :nomatch -> nil
+          end
+        end)
+    end
   end
 
   defp original_codepoint_offset(value, folded_byte_offset) do

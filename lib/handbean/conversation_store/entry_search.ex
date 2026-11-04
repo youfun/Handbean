@@ -11,6 +11,14 @@ defmodule Handbean.ConversationStore.EntrySearch do
   def search(workspace_id, opts) when is_binary(workspace_id) and is_list(opts) do
     query = Keyword.fetch!(opts, :query)
 
+    workspace_id
+    |> base_query(opts)
+    |> run_candidate_query([query], opts)
+  end
+
+  def search(_workspace_id, _opts), do: {:error, :invalid_input}
+
+  defp base_query(workspace_id, opts) do
     ConversationEntry
     |> join(:inner, [entry], conversation in Conversation,
       on: conversation.id == entry.conversation_id
@@ -33,7 +41,12 @@ defmodule Handbean.ConversationStore.EntrySearch do
     |> file_path_filter(Keyword.get(opts, :file_path))
     |> errors_filter(Keyword.get(opts, :errors_only, false))
     |> updated_after_filter(Keyword.get(opts, :updated_after))
-    |> literal_filter(query)
+  end
+
+  defp run_candidate_query(base, terms, opts) do
+    base
+    |> fts_filter(terms, opts)
+    |> tokens_filter(terms)
     |> order_by(
       [entry, conversation],
       desc: entry.updated_at,
@@ -51,8 +64,6 @@ defmodule Handbean.ConversationStore.EntrySearch do
       _rows -> {:error, :search_too_broad}
     end
   end
-
-  def search(_workspace_id, _opts), do: {:error, :invalid_input}
 
   defp public_entries(query) do
     where(
@@ -195,13 +206,81 @@ defmodule Handbean.ConversationStore.EntrySearch do
   defp updated_after_filter(query, updated_after),
     do: where(query, [entry, _conversation], entry.updated_at >= ^updated_after)
 
+  defp fts_filter(query, terms, opts) do
+    case fts_match_query(terms, opts) do
+      nil ->
+        query
+
+      match_expr ->
+        where(
+          query,
+          [entry, _conversation],
+          fragment(
+            "? IN (SELECT rowid FROM conversation_entries_fts WHERE conversation_entries_fts MATCH ?)",
+            entry.id,
+            ^match_expr
+          )
+        )
+    end
+  end
+
+  defp fts_match_query(terms, opts) do
+    extra_terms =
+      [Keyword.get(opts, :tool_name), Keyword.get(opts, :file_path)]
+      |> Enum.filter(&is_binary/1)
+
+    trigrams =
+      (terms ++ extra_terms)
+      |> Enum.flat_map(&trigrams_for_term/1)
+      |> Enum.uniq()
+
+    case trigrams do
+      [] ->
+        nil
+
+      list ->
+        Enum.map_join(list, " AND ", fn trigram ->
+          ~s|"#{String.replace(trigram, "\"", "\"\"")}"|
+        end)
+    end
+  end
+
+  defp trigrams_for_term(term) when is_binary(term) do
+    codepoints = String.codepoints(term)
+
+    if length(codepoints) >= 3 do
+      codepoints
+      |> Enum.chunk_every(3, 1, :discard)
+      |> Enum.map(&Enum.join/1)
+    else
+      []
+    end
+  end
+
+  defp tokens_filter(query, terms) do
+    Enum.reduce(terms, query, fn term, acc ->
+      if length(String.codepoints(term)) < 3 or ascii_only?(term) do
+        literal_filter(acc, term)
+      else
+        acc
+      end
+    end)
+  end
+
+  defp ascii_only?(term) do
+    term
+    |> :binary.bin_to_list()
+    |> Enum.all?(&(&1 < 128))
+  end
+
   defp literal_filter(query, value) do
     where(
       query,
       [entry, _conversation],
       fragment(
-        "instr(lower(COALESCE(?, '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.tool_name') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.input') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.output') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.tool_error') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.error') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.file_path') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.input.file_path') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.details.file_path') AS TEXT), '')), lower(?)) > 0",
+        "instr(lower(COALESCE(?, CAST(json_extract(?, '$.__content') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.tool_name') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.input') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.output') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.tool_error') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.error') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.file_path') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.input.file_path') AS TEXT), '')), lower(?)) > 0 OR instr(lower(COALESCE(CAST(json_extract(?, '$.details.file_path') AS TEXT), '')), lower(?)) > 0",
         entry.content,
+        entry.payload,
         ^value,
         entry.payload,
         ^value,

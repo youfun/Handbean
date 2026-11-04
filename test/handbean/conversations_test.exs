@@ -662,4 +662,189 @@ defmodule Handbean.ConversationsTest do
                c.context
              )
   end
+
+  test "entry search indexes settled entries in FTS5, supports multi-token BM25 ranking, and ignores empty optional filters",
+       c do
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "fts-streaming",
+               "role" => "assistant",
+               "status" => "streaming",
+               "content" => "fts-lifecycle-token initial"
+             })
+
+    assert {:ok, %{id: "fts-streaming"}} =
+             ConversationTranscriptStore.append_content(
+               c.target,
+               "fts-streaming",
+               " delta-chunk",
+               "streaming"
+             )
+
+    assert {:ok, %{matches: []}} =
+             Conversations.search_entries(
+               %{"query" => "fts-lifecycle-token", "conversation" => c.target},
+               c.context
+             )
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.update(c.target, "fts-streaming", %{
+               "status" => "completed",
+               "content" => "fts-lifecycle-token settled"
+             })
+
+    assert {:ok, %{matches: [settled_match]}} =
+             Conversations.search_entries(
+               %{
+                 "query" => "fts-lifecycle-token",
+                 "conversation" => c.target,
+                 "run_id" => "",
+                 "tool_name" => "",
+                 "file_path" => "",
+                 "updated_after" => ""
+               },
+               c.context
+             )
+
+    assert settled_match.entry_id == "fts-streaming"
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.update(c.target, "fts-streaming", %{
+               "content" => "fts-lifecycle-replaced settled"
+             })
+
+    assert {:ok, %{matches: []}} =
+             Conversations.search_entries(
+               %{"query" => "fts-lifecycle-token", "conversation" => c.target},
+               c.context
+             )
+
+    assert {:ok, %{matches: [replaced_match]}} =
+             Conversations.search_entries(
+               %{"query" => "fts-lifecycle-replaced", "conversation" => c.target},
+               c.context
+             )
+
+    assert replaced_match.entry_id == "fts-streaming"
+
+    timestamp = "2026-10-16T10:00:00.000000Z"
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "bm25-noisy-literal",
+               "role" => "tool",
+               "tool_name" => "read",
+               "tool_status" => "done",
+               "output" =>
+                 String.duplicate("unrelated padding line\n", 250) <>
+                   "payables-tax-mode.test.tsx receivables-payment-modal.test.tsx\n" <>
+                   String.duplicate("more unrelated output\n", 50),
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "bm25-split-nonliteral",
+               "role" => "tool",
+               "tool_name" => "read",
+               "tool_status" => "done",
+               "output" =>
+                 "payables-tax-mode.test.tsx\n" <>
+                   String.duplicate("unrelated output\n", 10) <>
+                   "receivables-payment-modal.test.tsx\n",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "bm25-cross-field-nonliteral",
+               "role" => "tool",
+               "tool_name" => "bash",
+               "tool_status" => "done",
+               "input" => %{"command" => "vitest run tests/finance/payables-tax-mode.test.tsx"},
+               "output" => "PASS receivables-payment-modal.test.tsx",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "bm25-exact-phrase",
+               "role" => "assistant",
+               "content" =>
+                 "Verified payables-tax-mode.test.tsx receivables-payment-modal.test.tsx together.",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "bm25-redacted-secret",
+               "role" => "assistant",
+               "content" => "payables-tax-mode.test.tsx api_key=sk-abcdefghijklmnopqrstuvwxyz",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, %{matches: ranked_matches}} =
+             Conversations.search_entries(
+               %{
+                 "query" => "payables-tax-mode.test.tsx receivables-payment-modal.test.tsx",
+                 "conversation" => c.target
+               },
+               c.context
+             )
+
+    assert Enum.map(ranked_matches, & &1.entry_id) == [
+             "bm25-exact-phrase",
+             "bm25-noisy-literal"
+           ]
+
+    noisy = Enum.find(ranked_matches, &(&1.entry_id == "bm25-noisy-literal"))
+
+    assert noisy.snippet =~
+             "payables-tax-mode.test.tsx receivables-payment-modal.test.tsx"
+
+    long_prefix = Enum.map_join(1..12, " ", &"word#{&1}")
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "long-query-prefix-only",
+               "role" => "assistant",
+               "content" => long_prefix <> " trailing-mismatch",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(c.target, %{
+               "id" => "long-query-full-literal",
+               "role" => "assistant",
+               "content" => long_prefix <> " trailing-required",
+               "created_at" => timestamp,
+               "updated_at" => timestamp
+             })
+
+    assert {:ok, %{matches: [long_match]}} =
+             Conversations.search_entries(
+               %{
+                 "query" => long_prefix <> " trailing-required",
+                 "conversation" => c.target
+               },
+               c.context
+             )
+
+    assert long_match.entry_id == "long-query-full-literal"
+
+    assert {:ok, %{matches: []}} =
+             Conversations.search_entries(
+               %{
+                 "query" => "payables-tax-mode.test.tsx sk-abcdefghijklmnopqrstuvwxyz",
+                 "conversation" => c.target
+               },
+               c.context
+             )
+  end
 end
