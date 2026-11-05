@@ -35,7 +35,10 @@ defmodule Handbean.Attachments.History do
           |> Enum.flat_map(&to_messages(&1, workspace_path, conversation_id))
           |> retain_recent_reasoning(@reasoning_replay_recent_tokens)
 
-        drop_leading_assistant(first) ++ [summary] ++ suffix
+        checkpoint_messages =
+          [summary | CompactionCheckpoint.context_messages(projection.checkpoint)]
+
+        drop_leading_assistant(first) ++ checkpoint_messages ++ suffix
 
       :none ->
         entries
@@ -58,6 +61,9 @@ defmodule Handbean.Attachments.History do
 
         entry["direct_command"] == true and role == "tool" ->
           restore_workspace_command(entry)
+
+        role == "user" and entry["consumption"] == "pending" ->
+          []
 
         role == "tool" and attachments == [] ->
           restore_tool(entry, conversation_id)

@@ -1,7 +1,7 @@
 defmodule Handbean.Agent.CompactorTest do
   use ExUnit.Case, async: true
 
-  alias Handbean.Agent.{Compactor, Config, Message, ModelContext, State}
+  alias Handbean.Agent.{CompactionCheckpoint, Compactor, Config, Message, ModelContext, State}
 
   defmodule ProbeProvider do
     @behaviour Handbean.Agent.Provider
@@ -59,6 +59,7 @@ defmodule Handbean.Agent.CompactorTest do
         provider_config: provider_config,
         max_tokens: max_tokens,
         compaction: compaction,
+        run_id: Keyword.get(opts, :run_id),
         on_compaction: on_compaction,
         on_compaction_complete: on_compaction_complete
       )
@@ -96,6 +97,12 @@ defmodule Handbean.Agent.CompactorTest do
     ## Critical Context
     - #{label} context
     """
+  end
+
+  defp sha256(text) do
+    text
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
   end
 
   defp summary_message?(%Message{content: content}) when is_binary(content) do
@@ -196,6 +203,8 @@ defmodule Handbean.Agent.CompactorTest do
       assert prompt =~ String.duplicate("a", 900)
       assert prompt =~ "original request"
       assert prompt =~ "latest"
+      assert config.system_prompt == Compactor.summary_prompts().system
+      assert prompt =~ Compactor.summary_prompts().user
       refute config.system_prompt == state.config.system_prompt
       refute Map.has_key?(config, :cache_fork)
       assert prompt =~ "<conversation>"
@@ -206,6 +215,131 @@ defmodule Handbean.Agent.CompactorTest do
       assert summary_message?(Enum.at(compacted.messages, 1))
       assert Enum.at(compacted.messages, 1).content =~ "Alpha goal"
       assert Compactor.request_tokens(compacted.messages, nil) < state.config.max_tokens
+    end
+
+    test "uses explicit summary prompt overrides through the production provider path" do
+      prompts = Compactor.summary_prompts()
+      assert prompts.system =~ "CONTEXT CHECKPOINT COMPACTION"
+      assert prompts.user =~ "Use this EXACT structure"
+
+      messages = [
+        Message.user("original request"),
+        Message.assistant(String.duplicate("a", 900)),
+        Message.user("latest")
+      ]
+
+      state =
+        build_state(messages,
+          max_tokens: 250,
+          compaction: [reserve_tokens: 25, keep_recent_tokens: 20],
+          provider_config: %{summary_response: {:ok, summary_text("Override")}, test_pid: self()}
+        )
+
+      compacted =
+        Compactor.force_compact(state,
+          summary_system_prompt: "CUSTOM SUMMARY SYSTEM",
+          summary_prompt: "CUSTOM SUMMARY USER"
+        )
+
+      assert_received {:summary_request, [%Message{content: prompt}], [], config}
+      assert config.system_prompt == "CUSTOM SUMMARY SYSTEM"
+      assert prompt =~ "CUSTOM SUMMARY USER"
+      refute prompt =~ prompts.user
+      assert Enum.any?(compacted.messages, &summary_message?/1)
+    end
+
+    test "projects persisted task inputs and execution facts beside the summary" do
+      checkpoint = %{
+        "id" => "checkpoint-structured",
+        "version" => 2,
+        "run_id" => "run-structured",
+        "pinned_inputs" => [
+          %{
+            "entry_id" => "steer-1",
+            "content" => "Use the corrected API",
+            "truncated" => false
+          }
+        ],
+        "pinned_inputs_dropped" => 0,
+        "execution_facts" => [
+          %{
+            "entry_id" => "tool-edit-1",
+            "tool" => "edit",
+            "status" => "completed",
+            "side_effect" => "committed",
+            "path" => "lib/example.ex"
+          }
+        ],
+        "execution_facts_dropped" => 0
+      }
+
+      messages = [
+        Message.user("original request"),
+        Message.assistant(String.duplicate("a", 900)),
+        Message.user("latest")
+      ]
+
+      state =
+        build_state(messages,
+          max_tokens: 250,
+          compaction: [reserve_tokens: 25, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("Structured")},
+            test_pid: self()
+          },
+          run_id: "run-structured",
+          on_compaction_complete: fn _event, _state -> {:ok, checkpoint} end
+        )
+
+      compacted = Compactor.force_compact(state)
+      projected = Enum.filter(compacted.messages, &(&1.id == checkpoint["id"]))
+
+      assert length(projected) == 3
+      assert Enum.any?(projected, &(Message.text(&1) =~ "Current-run task inputs"))
+      assert Enum.any?(projected, &(Message.text(&1) =~ "Use the corrected API"))
+      assert Enum.any?(projected, &(Message.text(&1) =~ "side_effect=\"committed\""))
+      assert Enum.any?(projected, &(Message.text(&1) =~ "transcript_entry=tool-edit-1"))
+    end
+
+    test "replaces an assistant-first recovered summary instead of treating it as a frozen task" do
+      old_id = "assistant-first-checkpoint"
+
+      old_summary = %{
+        Message.user("#{Compactor.summary_prefix()}\nold recovered summary")
+        | id: old_id
+      }
+
+      old_capsule = %{Message.user("historical capsule") | id: old_id}
+      recent = %{Message.assistant(String.duplicate("recent work", 200)) | id: "recent-entry"}
+
+      checkpoint = %{
+        "id" => "assistant-first-checkpoint-2",
+        "version" => 2,
+        "run_id" => "run-2",
+        "pinned_inputs" => [],
+        "pinned_inputs_dropped" => 0,
+        "execution_facts" => [],
+        "execution_facts_dropped" => 0
+      }
+
+      state =
+        build_state([old_summary, old_capsule, recent],
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{summary_response: {:ok, summary_text("Second")}, test_pid: self()},
+          on_compaction_complete: fn event, _state ->
+            send(self(), {:assistant_first_event, event})
+            {:ok, checkpoint}
+          end
+        )
+
+      compacted = Compactor.force_compact(state)
+
+      assert_received {:assistant_first_event,
+                       %{first: ^old_summary, previous_summary: ^old_summary}}
+
+      assert hd(compacted.messages).id == checkpoint["id"]
+      refute Enum.any?(compacted.messages, &(&1.id == old_id))
     end
 
     test "removes parent tool definitions and ignores a summary that calls tools" do
@@ -723,6 +857,155 @@ defmodule Handbean.Agent.CompactorTest do
   end
 
   describe "on_compaction callback" do
+    test "checkpoint callback failure retains prior capsules and a later retry can replace them" do
+      old_id = "checkpoint-old"
+
+      old_summary = %{
+        Message.user("#{Compactor.summary_prefix()}\nold summary")
+        | id: old_id
+      }
+
+      old_pin = %{Message.user("retained correction") | id: old_id}
+      old_fact = %{Message.user("retained execution fact") | id: old_id}
+
+      messages = [
+        %{Message.user("original") | id: "user-1"},
+        old_summary,
+        old_pin,
+        old_fact,
+        %{Message.assistant(String.duplicate("old work", 200)) | id: "assistant-2"},
+        %{Message.user("latest") | id: "user-2"}
+      ]
+
+      failed_state =
+        build_state(messages,
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("Failed checkpoint")},
+            test_pid: self()
+          },
+          on_compaction_complete: fn _event, _state -> {:error, :context_edited} end
+        )
+        |> Compactor.force_compact()
+
+      assert Enum.any?(
+               failed_state.messages,
+               &(&1.id == old_id and &1.content == old_pin.content)
+             )
+
+      assert Enum.any?(
+               failed_state.messages,
+               &(&1.id == old_id and &1.content == old_fact.content)
+             )
+
+      next_checkpoint = %{
+        "id" => "checkpoint-new",
+        "version" => 2,
+        "run_id" => "run-retry",
+        "pinned_inputs" => [],
+        "pinned_inputs_dropped" => 0,
+        "execution_facts" => [],
+        "execution_facts_dropped" => 0
+      }
+
+      retried =
+        build_state(failed_state.messages,
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{summary_response: {:ok, summary_text("Retry")}, test_pid: self()},
+          on_compaction_complete: fn _event, _state -> {:ok, next_checkpoint} end
+        )
+        |> Compactor.force_compact()
+
+      assert Enum.any?(retried.messages, &(&1.id == next_checkpoint["id"]))
+      refute Enum.any?(retried.messages, &(&1.id == old_id))
+    end
+
+    test "failed checkpoint preserves nil-id assistant provenance for retry and another compaction" do
+      long_text = "durable assistant " <> String.duplicate("x", 4_000)
+
+      initial =
+        build_state(
+          [
+            %{Message.user("original") | id: "retry-root"},
+            Message.assistant(long_text),
+            Message.user("latest")
+          ],
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("first attempt")},
+            test_pid: self()
+          },
+          on_compaction_complete: fn _event, _state -> {:error, :transient_store_failure} end
+        )
+
+      assert {:compacted, failed} = Compactor.maybe_compact(initial)
+
+      failed_assistant =
+        Enum.find(failed.messages, fn message ->
+          match?(%{content_sha256: _}, message.transcript_provenance)
+        end)
+
+      refute failed_assistant.content == long_text
+      assert failed_assistant.transcript_provenance.content_sha256 == sha256(long_text)
+
+      [_first, twice_truncated, _recent] =
+        Compactor.compact_messages(failed.messages, keep_recent: 1)
+
+      assert twice_truncated.transcript_provenance == failed_assistant.transcript_provenance
+
+      checkpoint_one = %{"id" => "retry-checkpoint-1", "version" => 2}
+
+      retry_state =
+        build_state(failed.messages ++ [Message.user(String.duplicate("retry trigger ", 1_000))],
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("retry succeeded")},
+            test_pid: self()
+          },
+          on_compaction_complete: fn event, _state ->
+            send(self(), {:retry_checkpoint_event, event})
+            {:ok, checkpoint_one}
+          end
+        )
+
+      assert {:compacted, retried} = Compactor.maybe_compact(retry_state)
+      assert_received {:retry_checkpoint_event, retry_event}
+
+      assert Enum.any?(retry_event.messages_to_summarize, fn message ->
+               message.transcript_provenance == failed_assistant.transcript_provenance
+             end)
+
+      assert Enum.any?(retried.messages, &(&1.id == checkpoint_one["id"]))
+
+      second_long = Message.assistant("later assistant " <> String.duplicate("y", 4_000))
+      checkpoint_two = %{"id" => "retry-checkpoint-2", "version" => 2}
+
+      next_state =
+        build_state(
+          retried.messages ++ [second_long, Message.user("later correction")],
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("second checkpoint")},
+            test_pid: self()
+          },
+          on_compaction_complete: fn event, _state ->
+            send(self(), {:second_checkpoint_event, event})
+            {:ok, checkpoint_two}
+          end
+        )
+
+      assert {:compacted, twice_compacted} = Compactor.maybe_compact(next_state)
+      assert_received {:second_checkpoint_event, second_event}
+      assert second_event.previous_summary.id == checkpoint_one["id"]
+      assert Enum.any?(twice_compacted.messages, &(&1.id == checkpoint_two["id"]))
+      refute Enum.any?(twice_compacted.messages, &(&1.id == checkpoint_one["id"]))
+    end
+
     test "successful summary receives a checkpoint id after entry-aligned provenance" do
       parent = self()
 
@@ -765,6 +1048,78 @@ defmodule Handbean.Agent.CompactorTest do
       assert Enum.count(summarized_ids, &(&1 == shared)) in [0, 2]
       assert Enum.count(recent_ids, &(&1 == shared)) in [0, 2]
       assert Enum.at(compacted.messages, 1).id == "checkpoint-1"
+    end
+
+    test "keeps a live assistant with its injected user and never splits a multi-tool batch" do
+      parent = self()
+
+      callback = fn event, _state ->
+        send(parent, {:live_batch_compaction, event})
+        {:ok, %{"id" => "checkpoint-live-batch"}}
+      end
+
+      tool_call =
+        Message.tool_use([
+          %{type: "tool_use", id: "write-live", name: "write", input: %{}},
+          %{type: "tool_use", id: "edit-live", name: "edit", input: %{}}
+        ])
+
+      tool_results =
+        Message.tool_results([
+          Message.tool_result_block("write-live", "wrote"),
+          Message.tool_result_block("edit-live", "edited")
+        ])
+
+      live_assistant = Message.assistant("verification " <> String.duplicate("v", 4_000))
+      injected_user = %{Message.user("continue with the observed results") | id: "steer-live"}
+
+      second_injected_user = %{
+        Message.user("also preserve the second correction")
+        | id: "steer-2"
+      }
+
+      state =
+        build_state(
+          [
+            %{Message.user("original") | id: "root-live"},
+            Message.assistant("earlier live response"),
+            %{Message.user("correct both targets") | id: "steer-correction"},
+            tool_call,
+            tool_results,
+            live_assistant,
+            injected_user,
+            second_injected_user
+          ],
+          max_tokens: 250,
+          compaction: [reserve_tokens: 20, keep_recent_tokens: 20],
+          provider_config: %{
+            summary_response: {:ok, summary_text("Live batch")},
+            test_pid: self()
+          },
+          on_compaction_complete: callback
+        )
+
+      compacted = Compactor.force_compact(state)
+      assert_received {:live_batch_compaction, event}
+
+      summarized_call_ids =
+        Enum.flat_map(event.messages_to_summarize, &CompactionCheckpoint.message_tool_call_ids/1)
+
+      summarized_result_ids =
+        Enum.flat_map(
+          event.messages_to_summarize,
+          &CompactionCheckpoint.message_tool_result_ids/1
+        )
+
+      assert MapSet.new(summarized_call_ids) == MapSet.new(["write-live", "edit-live"])
+      assert MapSet.new(summarized_result_ids) == MapSet.new(summarized_call_ids)
+      refute live_assistant in event.messages_to_summarize
+      refute injected_user in event.messages_to_summarize
+      assert event.recent == [live_assistant, injected_user, second_injected_user]
+
+      assert Enum.any?(compacted.messages, &(&1 == live_assistant))
+      assert Enum.any?(compacted.messages, &(&1 == injected_user))
+      assert Enum.any?(compacted.messages, &(&1 == second_injected_user))
     end
 
     test "failed summary does not fire completion callback" do

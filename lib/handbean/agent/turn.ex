@@ -581,10 +581,10 @@ defmodule Handbean.Agent.Turn do
   defp dispatch_provider_result(
          {:ok, %{stop_reason: :tool_use, messages: new_msgs, usage: usage} = response},
          completion,
-         _streamed_text,
+         streamed_text,
          provider_t0
        ) do
-    accept_tool_use_response(completion, new_msgs, usage, response, provider_t0)
+    accept_tool_use_response(completion, new_msgs, usage, response, streamed_text, provider_t0)
   end
 
   defp dispatch_provider_result(
@@ -600,7 +600,14 @@ defmodule Handbean.Agent.Turn do
     handle_provider_error(completion, reason, provider_t0)
   end
 
-  defp accept_tool_use_response(completion, new_msgs, usage, response, provider_t0) do
+  defp accept_tool_use_response(
+         completion,
+         new_msgs,
+         usage,
+         response,
+         streamed_text,
+         provider_t0
+       ) do
     Logger.debug(
       "[Turn] provider returned tool_use new_msgs=#{length(new_msgs)} " <>
         "duration_ms=#{System.monotonic_time(:millisecond) - provider_t0}"
@@ -616,6 +623,15 @@ defmodule Handbean.Agent.Turn do
         :after_tool_request,
         length(completion.outbound_messages)
       )
+
+    StreamTracker.emit_completion(
+      completion.streaming?,
+      completion.stream_tracker,
+      streamed_text,
+      new_msgs,
+      fn payload -> emit(completion.opts, :message_delta, payload) end,
+      &emit_assistant_messages(completion.opts, &1)
+    )
 
     continue_after_tool_request(state, new_msgs, completion.opts)
   end

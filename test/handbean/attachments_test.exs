@@ -441,6 +441,680 @@ defmodule Handbean.AttachmentsTest do
              )
   end
 
+  test "checkpoint maps live nil-id assistant and multi-tool batches to completed current-run records" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    run_id = "run-live-provenance"
+
+    assert {:ok, [old_tool, first_entry, assistant_entry, steer_entry, write_entry, edit_entry]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "old-run-write",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => "old-run",
+                 "tool_use_id" => "shared-write-call",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "input" => %{"file_path" => "old.txt"},
+                 "output" => "old write"
+               },
+               %{
+                 "id" => "live-root",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "original task"
+               },
+               %{
+                 "id" => "live-assistant",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "completed live step",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "live-steer",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "use both corrected targets",
+                 "consumption" => "consumed",
+                 "consumed_run_id" => run_id
+               },
+               %{
+                 "id" => "live-write",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => run_id,
+                 "tool_use_id" => "shared-write-call",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "input" => %{"file_path" => "new.txt"},
+                 "details" => %{"status" => "succeeded", "side_effect" => "committed"},
+                 "output" => "new write"
+               },
+               %{
+                 "id" => "live-edit",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => run_id,
+                 "tool_use_id" => "edit-call",
+                 "tool_name" => "edit",
+                 "tool_status" => "error",
+                 "input" => %{"file_path" => "other.txt"},
+                 "details" => %{"status" => "failed", "side_effect" => "not_started"},
+                 "tool_error" => "exact text missing",
+                 "output" => "exact text missing"
+               }
+             ])
+
+    assert old_tool["run_id"] == "old-run"
+
+    [first] = History.to_messages(first_entry, nil, conversation_id)
+    [steer] = History.to_messages(steer_entry, nil, conversation_id)
+
+    live_tool_call =
+      Message.tool_use([
+        %{
+          type: "tool_use",
+          id: write_entry["tool_use_id"],
+          name: write_entry["tool_name"],
+          input: write_entry["input"]
+        },
+        %{
+          type: "tool_use",
+          id: edit_entry["tool_use_id"],
+          name: edit_entry["tool_name"],
+          input: edit_entry["input"]
+        }
+      ])
+
+    live_tool_results =
+      Message.tool_results([
+        Message.tool_result_block(write_entry["tool_use_id"], write_entry["output"]),
+        Message.tool_result_block(edit_entry["tool_use_id"], edit_entry["output"], true)
+      ])
+
+    assert {:ok, checkpoint} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: [
+                   Message.assistant(assistant_entry["content"]),
+                   steer,
+                   live_tool_call,
+                   live_tool_results
+                 ],
+                 summary: "intentionally incomplete summary",
+                 context_edited: false,
+                 run_id: run_id
+               },
+               []
+             )
+
+    assert checkpoint["covered_through_id"] == edit_entry["id"]
+    assert [%{"entry_id" => "live-steer"}] = checkpoint["pinned_inputs"]
+
+    assert Enum.map(checkpoint["execution_facts"], & &1["entry_id"]) == [
+             write_entry["id"],
+             edit_entry["id"]
+           ]
+  end
+
+  test "checkpoint accepts Responses and Anthropic block messages with a complete mixed tool batch" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    run_id = "run-block-provenance"
+
+    assert {:ok, [first_entry, responses_alpha, responses_beta, anthropic_entry, tool_entry]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "block-root",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "original block task"
+               },
+               %{
+                 "id" => "responses-text-alpha",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "alpha",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "responses-text-beta",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "beta",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "anthropic-mixed-text",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "checking target",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "block-write-entry",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => run_id,
+                 "tool_use_id" => "block-write",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "input" => %{"file_path" => "block.txt"},
+                 "details" => %{"status" => "succeeded", "side_effect" => "committed"},
+                 "output" => "wrote block.txt"
+               }
+             ])
+
+    [first] = History.to_messages(first_entry, nil, conversation_id)
+
+    responses_message =
+      Message.assistant_blocks([
+        %{type: "responses_reasoning", item: %{"type" => "reasoning", "id" => "r-1"}},
+        %{type: "text", text: "alpha"},
+        %{type: "text", text: "beta"}
+      ])
+
+    anthropic_mixed =
+      Message.assistant_blocks([
+        %{type: "thinking", thinking: "local reasoning", signature: "sig"},
+        %{type: "text", text: "checking target"},
+        %{
+          type: "tool_use",
+          id: tool_entry["tool_use_id"],
+          name: tool_entry["tool_name"],
+          input: tool_entry["input"]
+        }
+      ])
+
+    results =
+      Message.tool_results([
+        Message.tool_result_block(tool_entry["tool_use_id"], tool_entry["output"])
+      ])
+
+    assert {:ok, checkpoint} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: [responses_message, anthropic_mixed, results],
+                 summary: "block-shaped provider summary",
+                 context_edited: false,
+                 run_id: run_id
+               },
+               []
+             )
+
+    assert checkpoint["covered_through_id"] == tool_entry["id"]
+    assert checkpoint["source_count"] == 5
+    assert [%{"entry_id" => "block-write-entry"}] = checkpoint["execution_facts"]
+    assert responses_alpha["status"] == "completed"
+    assert responses_beta["status"] == "completed"
+    assert anthropic_entry["status"] == "completed"
+  end
+
+  test "fallback digest preserves nil-id assistant provenance after truncation" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    run_id = "run-fallback-digest"
+    long_text = "persisted assistant " <> String.duplicate("z", 2_000)
+
+    assert {:ok, [first_entry, assistant_entry]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "digest-root",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "original"
+               },
+               %{
+                 "id" => "digest-assistant",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => long_text,
+                 "status" => "completed"
+               }
+             ])
+
+    [first] = History.to_messages(first_entry, nil, conversation_id)
+    live_assistant = Message.assistant(assistant_entry["content"])
+
+    [^first, compacted_assistant, _recent] =
+      Handbean.Agent.Compactor.compact_messages(
+        [first, live_assistant, Message.user("recent")],
+        keep_recent: 1
+      )
+
+    refute compacted_assistant.content == long_text
+    assert is_binary(compacted_assistant.transcript_provenance.content_sha256)
+
+    assert {:ok, checkpoint} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: [compacted_assistant],
+                 summary: "retry after fallback",
+                 context_edited: false,
+                 run_id: run_id
+               },
+               []
+             )
+
+    assert checkpoint["covered_through_id"] == assistant_entry["id"]
+  end
+
+  test "checkpoint source must be a strict transcript prefix before recent messages" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    run_id = "run-strict-prefix"
+
+    assert {:ok, [first_entry, recent_entry, assistant_entry]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "strict-root",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "original"
+               },
+               %{
+                 "id" => "strict-recent-steer",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "persisted before the assistant but recent in model order",
+                 "consumption" => "consumed",
+                 "consumed_run_id" => run_id
+               },
+               %{
+                 "id" => "strict-assistant",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "assistant visible before the steer",
+                 "status" => "completed"
+               }
+             ])
+
+    [first] = History.to_messages(first_entry, nil, conversation_id)
+    [recent] = History.to_messages(recent_entry, nil, conversation_id)
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: [Message.assistant(assistant_entry["content"])],
+                 recent: [recent],
+                 summary: "must not cover recent",
+                 context_edited: false,
+                 run_id: run_id
+               },
+               []
+             )
+  end
+
+  test "checkpoint rejects ambiguous, unfinished, cross-run, and malformed live references" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    run_id = "run-reject-live-provenance"
+
+    assert {:ok,
+            [
+              first_entry,
+              _repeat_one,
+              _repeat_two,
+              _streaming,
+              _old_tool,
+              _running_tool,
+              completed_tool
+            ]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "reject-root",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "run_id" => run_id,
+                 "content" => "original task"
+               },
+               %{
+                 "id" => "repeat-one",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "same text",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "repeat-two",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "same text",
+                 "status" => "completed"
+               },
+               %{
+                 "id" => "still-streaming",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "run_id" => run_id,
+                 "content" => "still\n streaming",
+                 "status" => "streaming"
+               },
+               %{
+                 "id" => "cross-run-tool",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => "other-run",
+                 "tool_use_id" => "unfinished-call",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "output" => "other run completed"
+               },
+               %{
+                 "id" => "unfinished-tool",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => run_id,
+                 "tool_use_id" => "unfinished-call",
+                 "tool_name" => "write",
+                 "tool_status" => "running",
+                 "output" => "not finished"
+               },
+               %{
+                 "id" => "explicit-tool",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "run_id" => run_id,
+                 "tool_use_id" => "explicit-call",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "output" => "completed"
+               }
+             ])
+
+    [first] = History.to_messages(first_entry, nil, conversation_id)
+
+    base_event = %{
+      first: first,
+      previous_summary: nil,
+      summary: "must not persist",
+      context_edited: false,
+      run_id: run_id
+    }
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(base_event, :messages_to_summarize, [Message.assistant("same text")]),
+               []
+             )
+
+    unfinished_stream =
+      Message.assistant_blocks([
+        %{type: "text", text: "still"},
+        %{type: "text", text: " streaming"}
+      ])
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(base_event, :messages_to_summarize, [unfinished_stream]),
+               []
+             )
+
+    unfinished_call =
+      Message.tool_use([
+        %{type: "tool_use", id: "unfinished-call", name: "write", input: %{}}
+      ])
+
+    unfinished_result =
+      Message.tool_results([
+        Message.tool_result_block("unfinished-call", "not finished")
+      ])
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(base_event, :messages_to_summarize, [unfinished_call, unfinished_result]),
+               []
+             )
+
+    malformed_explicit =
+      %{
+        Message.tool_use([
+          %{type: "tool_use", id: "wrong-call", name: "write", input: %{}}
+        ])
+        | id: completed_tool["id"]
+      }
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(base_event, :messages_to_summarize, [malformed_explicit]),
+               []
+             )
+
+    explicit_call =
+      %{
+        Message.tool_use([
+          %{type: "tool_use", id: "explicit-call", name: "write", input: %{}}
+        ])
+        | id: completed_tool["id"]
+      }
+
+    duplicate_results =
+      Message.tool_results([
+        Message.tool_result_block("explicit-call", "completed"),
+        Message.tool_result_block("explicit-call", "duplicate")
+      ])
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(
+                 base_event,
+                 :messages_to_summarize,
+                 [explicit_call, duplicate_results]
+               ),
+               []
+             )
+
+    completed_call =
+      Message.tool_use([
+        %{type: "tool_use", id: "missing-result", name: "write", input: %{}}
+      ])
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               Map.put(base_event, :messages_to_summarize, [completed_call]),
+               []
+             )
+  end
+
+  test "checkpoint creation run may compact an earlier run boundary and recover continuously" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+
+    assert {:ok, [first_entry, old_boundary]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "cross-run-task",
+                 "content_type" => "user_msg",
+                 "message_type" => "user",
+                 "role" => "user",
+                 "content" => "original task",
+                 "run_id" => "run-a"
+               },
+               %{
+                 "id" => "cross-run-boundary-a",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "content" => "run A completed work",
+                 "status" => "completed",
+                 "run_id" => "run-a"
+               }
+             ])
+
+    [first, old_message] = History.to_messages([first_entry, old_boundary], nil, conversation_id)
+
+    assert {:ok, checkpoint_b} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: [old_message],
+                 summary: "run B compacted run A history",
+                 context_edited: false,
+                 run_id: "run-b"
+               },
+               []
+             )
+
+    assert checkpoint_b["run_id"] == "run-b"
+    assert checkpoint_b["covered_through_id"] == "cross-run-boundary-a"
+
+    assert {:ok, stored_b} = Handbean.ConversationTranscriptStore.list(conversation_id)
+    assert Handbean.Agent.CompactionCheckpoint.valid?(checkpoint_b, stored_b)
+
+    [recovered_first, recovered_summary] = History.to_messages(stored_b, nil, conversation_id)
+    assert recovered_summary.id == checkpoint_b["id"]
+
+    assert {:ok, [boundary_b]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "cross-run-boundary-b",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "content" => "run B completed more work",
+                 "status" => "completed",
+                 "run_id" => "run-b"
+               }
+             ])
+
+    boundary_b_message = History.to_messages([boundary_b], nil, conversation_id)
+
+    assert {:ok, checkpoint_c} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: recovered_first,
+                 previous_summary: recovered_summary,
+                 messages_to_summarize: boundary_b_message,
+                 summary: "run C compacted the recovered chain",
+                 context_edited: false,
+                 run_id: "run-c"
+               },
+               []
+             )
+
+    assert {:ok, stored_c} = Handbean.ConversationTranscriptStore.list(conversation_id)
+    assert Handbean.Agent.CompactionCheckpoint.valid?(checkpoint_c, stored_c)
+
+    rebuilt = History.to_messages(stored_c, nil, conversation_id)
+    assert Enum.any?(rebuilt, &(&1.id == checkpoint_c["id"]))
+    refute Enum.any?(rebuilt, &(&1.id == checkpoint_b["id"]))
+  end
+
+  test "v2 validation rejects a matching-digest pending source while v1 remains compatible" do
+    source = [
+      %{
+        "id" => "pending-valid-root",
+        "content_type" => "user_msg",
+        "message_type" => "user",
+        "role" => "user",
+        "content" => "original"
+      },
+      %{
+        "id" => "pending-valid-steer",
+        "content_type" => "user_msg",
+        "message_type" => "user",
+        "role" => "user",
+        "content" => "not consumed",
+        "consumption" => "pending"
+      },
+      %{
+        "id" => "pending-valid-boundary",
+        "content_type" => "assistant_msg",
+        "message_type" => "assistant",
+        "role" => "assistant",
+        "content" => "boundary",
+        "status" => "completed"
+      }
+    ]
+
+    common = %{
+      "content_type" => "model_compaction",
+      "message_type" => "internal",
+      "role" => "internal",
+      "summary" => "matching digest summary",
+      "first_entry_id" => "pending-valid-root",
+      "covered_through_id" => "pending-valid-boundary",
+      "source_count" => length(source),
+      "source_digest" => Handbean.Agent.CompactionCheckpoint.digest(source)
+    }
+
+    v2 =
+      Map.merge(common, %{
+        "id" => "pending-v2",
+        "version" => 2,
+        "run_id" => "run-pending",
+        "pinned_inputs" => [],
+        "pinned_inputs_dropped" => 0,
+        "execution_facts" => [],
+        "execution_facts_dropped" => 0
+      })
+
+    refute Handbean.Agent.CompactionCheckpoint.valid?(v2, source ++ [v2])
+
+    v1 = Map.merge(common, %{"id" => "pending-v1", "version" => 1})
+    assert Handbean.Agent.CompactionCheckpoint.valid?(v1, source ++ [v1])
+  end
+
   test "compaction cannot cover a direct command result before an Agent consumes it" do
     {:ok, conv} = Handbean.ConversationStore.create("default")
     conversation_id = conv["id"]
@@ -476,13 +1150,13 @@ defmodule Handbean.AttachmentsTest do
     {:ok, [first_entry, direct_entry, assistant_entry]} =
       Handbean.ConversationTranscriptStore.append_many(conversation_id, entries)
 
-    [first, _direct_observation, assistant] =
+    [first, direct_observation, assistant] =
       History.to_messages([first_entry, direct_entry, assistant_entry], nil, conversation_id)
 
     event = %{
       first: first,
       previous_summary: nil,
-      messages_to_summarize: [assistant],
+      messages_to_summarize: [direct_observation, assistant],
       summary: "must not hide pending command output",
       context_edited: false,
       run_id: "run-direct"
@@ -500,6 +1174,454 @@ defmodule Handbean.AttachmentsTest do
 
     assert {:ok, _checkpoint} =
              Handbean.Agent.CompactionCheckpoint.persist(conversation_id, event, [])
+  end
+
+  test "checkpoint v2 pins only consumed current-run inputs and projects observed tool facts" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+
+    entries = [
+      %{
+        "id" => "structured-user-original",
+        "content_type" => "user_msg",
+        "message_type" => "user",
+        "role" => "user",
+        "content" => "original task",
+        "consumption" => "consumed",
+        "consumed_run_id" => "run-structured"
+      },
+      %{
+        "id" => "structured-assistant-old",
+        "content_type" => "assistant_msg",
+        "message_type" => "assistant",
+        "role" => "assistant",
+        "content" => "working",
+        "status" => "completed"
+      },
+      %{
+        "id" => "structured-steer",
+        "content_type" => "user_msg",
+        "message_type" => "user",
+        "role" => "user",
+        "content" => "correct the target to lib/new.ex",
+        "consumption" => "consumed",
+        "consumed_run_id" => "run-structured"
+      },
+      %{
+        "id" => "structured-edit",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "edit-call",
+        "tool_name" => "edit",
+        "tool_status" => "done",
+        "input" => %{"file_path" => "lib/new.ex"},
+        "file_path" => "lib/new.ex",
+        "details" => %{
+          "side_effect" => "committed",
+          "operation_id" => "op-edit",
+          "after_sha256" => "sha-after"
+        },
+        "output" => "edited"
+      },
+      %{
+        "id" => "structured-write-failed",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "write-call",
+        "tool_name" => "write",
+        "tool_status" => "error",
+        "input" => %{"file_path" => "lib/fail.ex"},
+        "details" => %{"side_effect" => "not_started"},
+        "tool_error" => "permission denied",
+        "output" => "permission denied"
+      },
+      %{
+        "id" => "structured-bash",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "bash-call",
+        "tool_name" => "bash",
+        "tool_status" => "done",
+        "input" => %{"command" => "mix test test/old_test.exs"},
+        "details" => %{"side_effect" => "unknown", "exit_code" => 0},
+        "output" => "1 test, 0 failures"
+      },
+      %{
+        "id" => "structured-bash-background",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "bash-background-call",
+        "tool_name" => "bash",
+        "tool_status" => "done",
+        "input" => %{"command" => "mix test", "job" => true},
+        "details" => %{
+          "status" => "succeeded",
+          "side_effect" => "unknown",
+          "job" => %{"job_id" => "job-1", "state" => "running"}
+        },
+        "output" => "job started"
+      },
+      %{
+        "id" => "structured-job-status",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "job-status-call",
+        "tool_name" => "job_status",
+        "tool_status" => "done",
+        "input" => %{"job_id" => "job-1"},
+        "details" => %{
+          "status" => "succeeded",
+          "side_effect" => "unknown",
+          "job" => %{"job_id" => "job-1", "state" => "running"}
+        },
+        "output" => "still running"
+      },
+      %{
+        "id" => "structured-job-cancelling",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "job-cancelling-call",
+        "tool_name" => "job_status",
+        "tool_status" => "done",
+        "input" => %{"job_id" => "job-2"},
+        "details" => %{
+          "status" => "succeeded",
+          "side_effect" => "unknown",
+          "job" => %{"job_id" => "job-2", "state" => "cancelling"}
+        },
+        "output" => "cancellation in progress"
+      },
+      %{
+        "id" => "structured-job-failed",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "job-failed-call",
+        "tool_name" => "job_status",
+        "tool_status" => "done",
+        "input" => %{"job_id" => "job-3"},
+        "details" => %{
+          "status" => "succeeded",
+          "side_effect" => "unknown",
+          "job" => %{"job_id" => "job-3", "state" => "failed", "exit_code" => 17}
+        },
+        "output" => "job failed with exit 17"
+      },
+      %{
+        "id" => "structured-boundary",
+        "content_type" => "assistant_msg",
+        "message_type" => "assistant",
+        "role" => "assistant",
+        "content" => "checkpoint boundary",
+        "status" => "completed"
+      },
+      %{
+        "id" => "structured-future",
+        "content_type" => "user_msg",
+        "message_type" => "user",
+        "role" => "user",
+        "content" => "queued but not consumed",
+        "consumption" => "pending"
+      }
+    ]
+
+    assert {:ok, persisted} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, entries)
+
+    messages = History.to_messages(persisted, nil, conversation_id)
+    refute Enum.any?(messages, &(Handbean.Agent.Message.text(&1) =~ "queued but not consumed"))
+    [first | summarized] = messages
+
+    event = %{
+      first: first,
+      previous_summary: nil,
+      messages_to_summarize: summarized,
+      summary: "structured durable summary",
+      context_edited: false,
+      run_id: "run-structured"
+    }
+
+    assert {:ok, checkpoint} =
+             Handbean.Agent.CompactionCheckpoint.persist(conversation_id, event, [])
+
+    assert checkpoint["version"] == 2
+
+    assert checkpoint["pinned_inputs"] == [
+             %{
+               "entry_id" => "structured-steer",
+               "content" => "correct the target to lib/new.ex",
+               "truncated" => false
+             }
+           ]
+
+    refute inspect(checkpoint["pinned_inputs"]) =~ "queued but not consumed"
+
+    assert {:ok, stored_after_checkpoint} =
+             Handbean.ConversationTranscriptStore.list(conversation_id)
+
+    tampered =
+      put_in(checkpoint["pinned_inputs"], [
+        %{"entry_id" => "forged", "content" => "forged instruction", "truncated" => false}
+      ])
+
+    refute Handbean.Agent.CompactionCheckpoint.valid?(tampered, stored_after_checkpoint)
+
+    assert Handbean.Agent.CompactionCheckpoint.context_messages(%{
+             "id" => "legacy-v1",
+             "version" => 1,
+             "pinned_inputs" => checkpoint["pinned_inputs"],
+             "execution_facts" => checkpoint["execution_facts"]
+           }) == []
+
+    facts = checkpoint["execution_facts"]
+    assert Enum.find(facts, &(&1["entry_id"] == "structured-edit"))["side_effect"] == "committed"
+    assert Enum.find(facts, &(&1["entry_id"] == "structured-write-failed"))["status"] == "failed"
+    assert Enum.find(facts, &(&1["entry_id"] == "structured-bash"))["exit_code"] == 0
+
+    background_fact = Enum.find(facts, &(&1["entry_id"] == "structured-bash-background"))
+    assert background_fact["call_status"] == "completed"
+    assert background_fact["status"] == "running"
+    assert background_fact["job_state"] == "running"
+
+    running_query_fact = Enum.find(facts, &(&1["entry_id"] == "structured-job-status"))
+    assert running_query_fact["call_status"] == "completed"
+    assert running_query_fact["status"] == "running"
+    assert running_query_fact["job_state"] == "running"
+
+    cancelling_fact = Enum.find(facts, &(&1["entry_id"] == "structured-job-cancelling"))
+    assert cancelling_fact["call_status"] == "completed"
+    assert cancelling_fact["status"] == "cancelling"
+    assert cancelling_fact["job_state"] == "cancelling"
+
+    failed_job_fact = Enum.find(facts, &(&1["entry_id"] == "structured-job-failed"))
+    assert failed_job_fact["call_status"] == "completed"
+    assert failed_job_fact["status"] == "failed"
+    assert failed_job_fact["job_state"] == "failed"
+    assert failed_job_fact["exit_code"] == 17
+
+    rebuilt =
+      conversation_id
+      |> Handbean.ConversationStore.load_messages()
+      |> History.to_messages(nil, conversation_id)
+
+    rendered = Enum.map_join(rebuilt, "\n", &Handbean.Agent.Message.text/1)
+    assert rendered =~ "Historical task inputs consumed by run run-structured"
+    assert rendered =~ "correct the target to lib/new.ex"
+    assert rendered =~ "transcript_entry=structured-edit"
+    assert rendered =~ "side_effect=\"committed\""
+    assert rendered =~ "later edits can make an earlier successful test stale"
+    refute rendered =~ "queued but not consumed"
+
+    assert {:ok, _consumed_future} =
+             Handbean.ConversationTranscriptStore.update(
+               conversation_id,
+               "structured-future",
+               %{
+                 "consumption" => "consumed",
+                 "consumed_run_id" => "run-structured"
+               }
+             )
+
+    assert {:ok, [job_exit, later_tool, later_boundary]} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, [
+               %{
+                 "id" => "structured-job-exit",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "tool_use_id" => "job-exit-call",
+                 "tool_name" => "job_status",
+                 "tool_status" => "done",
+                 "input" => %{"job_id" => "job-1"},
+                 "details" => %{
+                   "status" => "succeeded",
+                   "side_effect" => "unknown",
+                   "job" => %{"job_id" => "job-1", "state" => "completed", "exit_code" => 0}
+                 },
+                 "output" => "job completed with exit 0"
+               },
+               %{
+                 "id" => "structured-write-later",
+                 "content_type" => "tool",
+                 "message_type" => "tool",
+                 "role" => "tool",
+                 "tool_use_id" => "write-later-call",
+                 "tool_name" => "write",
+                 "tool_status" => "done",
+                 "input" => %{"file_path" => "lib/later.ex"},
+                 "file_path" => "lib/later.ex",
+                 "details" => %{"side_effect" => "committed"},
+                 "output" => "wrote later file"
+               },
+               %{
+                 "id" => "structured-boundary-later",
+                 "content_type" => "assistant_msg",
+                 "message_type" => "assistant",
+                 "role" => "assistant",
+                 "content" => "later checkpoint boundary",
+                 "status" => "completed"
+               }
+             ])
+
+    [rebuilt_first, previous_summary, pinned_capsule, facts_capsule | suffix] =
+      conversation_id
+      |> Handbean.ConversationStore.load_messages()
+      |> History.to_messages(nil, conversation_id)
+
+    assert pinned_capsule.id == checkpoint["id"]
+    assert facts_capsule.id == checkpoint["id"]
+    assert Enum.any?(suffix, &(&1.id == job_exit["id"]))
+    assert Enum.any?(suffix, &(&1.id == later_tool["id"]))
+    assert Enum.any?(suffix, &(&1.id == later_boundary["id"]))
+
+    assert {:ok, checkpoint_2} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: rebuilt_first,
+                 previous_summary: previous_summary,
+                 messages_to_summarize: suffix,
+                 summary: "second structured summary",
+                 context_edited: false,
+                 run_id: "run-structured"
+               },
+               []
+             )
+
+    rebuilt_again =
+      conversation_id
+      |> Handbean.ConversationStore.load_messages()
+      |> History.to_messages(nil, conversation_id)
+
+    assert Enum.count(rebuilt_again, &(&1.id == checkpoint_2["id"])) == 3
+    refute Enum.any?(rebuilt_again, &(&1.id == checkpoint["id"]))
+
+    latest_facts = checkpoint_2["execution_facts"]
+    job_exit_fact = Enum.find(latest_facts, &(&1["entry_id"] == "structured-job-exit"))
+    assert job_exit_fact["call_status"] == "completed"
+    assert job_exit_fact["status"] == "completed"
+    assert job_exit_fact["job_state"] == "completed"
+    assert job_exit_fact["exit_code"] == 0
+
+    latest_rendered = Enum.map_join(rebuilt_again, "\n", &Handbean.Agent.Message.text/1)
+    assert latest_rendered =~ "transcript_entry=structured-edit"
+    assert latest_rendered =~ "transcript_entry=structured-write-later"
+    assert latest_rendered =~ "correct the target to lib/new.ex"
+  end
+
+  test "capsules are JSON-byte bounded, preserve provenance, and omit unknown nil fields" do
+    {:ok, conv} = Handbean.ConversationStore.create("default")
+    conversation_id = conv["id"]
+    escaped = String.duplicate("中文🙂\\\"\n", 900)
+
+    steers =
+      for index <- 1..20 do
+        %{
+          "id" => "bounded-steer-#{index}",
+          "content_type" => "user_msg",
+          "message_type" => "user",
+          "role" => "user",
+          "content" => "#{index}:#{escaped}",
+          "consumption" => "consumed",
+          "consumed_run_id" => "run-bounded"
+        }
+      end
+
+    entries =
+      [
+        %{
+          "id" => "bounded-task",
+          "content_type" => "user_msg",
+          "message_type" => "user",
+          "role" => "user",
+          "content" => "original task"
+        }
+      ] ++
+        steers ++
+        [
+          %{
+            "id" => "bounded-bash",
+            "content_type" => "tool",
+            "message_type" => "tool",
+            "role" => "tool",
+            "tool_name" => "bash",
+            "tool_status" => "done",
+            "input" => %{"command" => "printf '#{escaped}'"},
+            "details" => %{"side_effect" => "unknown"},
+            "output" => "observed"
+          },
+          %{
+            "id" => "bounded-boundary",
+            "content_type" => "assistant_msg",
+            "message_type" => "assistant",
+            "role" => "assistant",
+            "content" => "boundary",
+            "status" => "completed"
+          }
+        ]
+
+    assert {:ok, persisted} =
+             Handbean.ConversationTranscriptStore.append_many(conversation_id, entries)
+
+    [first | summarized] = History.to_messages(persisted, nil, conversation_id)
+
+    assert {:ok, checkpoint} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               conversation_id,
+               %{
+                 first: first,
+                 previous_summary: nil,
+                 messages_to_summarize: summarized,
+                 summary: "bounded summary",
+                 context_edited: false,
+                 run_id: "run-bounded"
+               },
+               []
+             )
+
+    pinned_capsule = %{
+      "pinned_inputs" => checkpoint["pinned_inputs"],
+      "pinned_inputs_dropped" => checkpoint["pinned_inputs_dropped"]
+    }
+
+    facts_capsule = %{
+      "execution_facts" => checkpoint["execution_facts"],
+      "execution_facts_dropped" => checkpoint["execution_facts_dropped"]
+    }
+
+    assert byte_size(Handbean.JSON.encode!(pinned_capsule)) <= 16_000
+    assert byte_size(Handbean.JSON.encode!(facts_capsule)) <= 16_000
+    assert checkpoint["pinned_inputs_dropped"] > 0
+
+    assert Enum.all?(checkpoint["pinned_inputs"], fn input ->
+             is_binary(input["entry_id"]) and input["entry_id"] != "" and
+               byte_size(input["content"]) <= 4_000
+           end)
+
+    [fact] = checkpoint["execution_facts"]
+    assert fact["entry_id"] == "bounded-bash"
+    refute Enum.any?(fact, fn {_key, value} -> value == "nil" end)
+    refute Map.has_key?(fact, "job_id")
+    refute Map.has_key?(fact, "operation_id")
+    refute Map.has_key?(fact, "after_sha256")
+
+    rendered =
+      checkpoint
+      |> Handbean.Agent.CompactionCheckpoint.context_messages(current_run_id: "run-bounded")
+      |> Enum.map_join("\n", &Handbean.Agent.Message.text/1)
+
+    for input <- checkpoint["pinned_inputs"] do
+      assert rendered =~ "transcript_entry=#{input["entry_id"]}"
+    end
+
+    assert rendered =~ "transcript_entry=bounded-bash"
+    refute rendered =~ "=\"nil\""
   end
 
   test "history reuses chained checkpoints, preserves suffix reasoning, and falls back" do
@@ -695,12 +1817,33 @@ defmodule Handbean.AttachmentsTest do
                []
              )
 
-    [head | _rest] =
+    [head, rebuilt_recent] =
       id |> Handbean.ConversationStore.load_messages() |> History.to_messages(nil, id)
 
     assert head.role == :user
     assert head.id == checkpoint["id"]
     assert head.content =~ "handoff summary"
+
+    assert {:ok, checkpoint_2} =
+             Handbean.Agent.CompactionCheckpoint.persist(
+               id,
+               %{
+                 first: head,
+                 previous_summary: head,
+                 messages_to_summarize: [rebuilt_recent],
+                 summary: "second handoff summary",
+                 context_edited: false,
+                 context_generation: 1,
+                 context_window: 272_000,
+                 model: "gpt-5.6-sol",
+                 run_id: "run-2"
+               },
+               []
+             )
+
+    [head_2] = id |> Handbean.ConversationStore.load_messages() |> History.to_messages(nil, id)
+    assert head_2.id == checkpoint_2["id"]
+    assert head_2.content =~ "second handoff summary"
   end
 
   test "history compaction rebuild keeps a user first entry in front of the summary" do

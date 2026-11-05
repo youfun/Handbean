@@ -622,7 +622,9 @@ defmodule Handbean.Agent.Config do
     }
   end
 
-  defp default_system_prompt(opts) do
+  @doc false
+  @spec default_system_prompt(keyword()) :: String.t()
+  def default_system_prompt(opts) when is_list(opts) do
     memory_section =
       if Keyword.fetch!(opts, :builtin_memory_enabled) do
         "\n\n" <>

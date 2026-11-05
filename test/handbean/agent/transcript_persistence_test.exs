@@ -127,6 +127,45 @@ defmodule Handbean.Agent.TranscriptPersistenceTest do
     assert Enum.all?(entries, &(&1["tool_status"] == "error"))
   end
 
+  test "completed status query preserves its running operation state and remains replayable" do
+    {:ok, conversation} = Handbean.ConversationStore.create("default", timeline: [])
+    id = conversation["id"]
+
+    assert :ok =
+             TranscriptPersistence.handle_event(
+               id,
+               {:tool_end,
+                %{
+                  tool_use_id: "job-running",
+                  tool: "job_status",
+                  details: %{status: :running, job: %{job_id: "job-1", state: :running}},
+                  output: "still running"
+                }}
+             )
+
+    assert [%{"tool_status" => "done", "details" => details}] =
+             Handbean.ConversationStore.load_messages(id)
+
+    assert details["status"] == "running"
+    assert details["job"]["state"] == "running"
+
+    assert :ok =
+             TranscriptPersistence.handle_event(
+               id,
+               {:run_end, %{status: "completed", turns: 1}}
+             )
+
+    assert [%{"tool_status" => "done", "details" => settled_details} = entry] =
+             Handbean.ConversationStore.load_messages(id)
+
+    assert settled_details["status"] == "running"
+    assert settled_details["job"]["state"] == "running"
+
+    assert [call, result] = Handbean.Attachments.History.to_messages(entry, nil, id)
+    assert Handbean.Agent.Message.text(call) == ""
+    assert [%{type: "tool_result", content: "still running", is_error: false}] = result.content
+  end
+
   defmodule FailingStore do
     alias Handbean.ConversationTranscriptStore.ConversationStore, as: Store
 

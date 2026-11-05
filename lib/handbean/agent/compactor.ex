@@ -4,7 +4,7 @@ defmodule Handbean.Agent.Compactor do
   token limits, with fallback truncation.
   """
 
-  alias Handbean.Agent.{Message, ProviderGateway, State}
+  alias Handbean.Agent.{CompactionCheckpoint, Message, ProviderGateway, State}
 
   require Logger
 
@@ -67,6 +67,10 @@ defmodule Handbean.Agent.Compactor do
   @spec summary_prefix() :: String.t()
   def summary_prefix, do: @summary_prefix
 
+  @doc false
+  @spec summary_prompts() :: %{system: String.t(), user: String.t()}
+  def summary_prompts, do: %{system: @summary_system_prompt, user: @summary_prompt}
+
   @doc """
   Compact context if message tokens exceed threshold.
   Returns `{:compacted, state}` or `{:unchanged, state}`.
@@ -127,24 +131,39 @@ defmodule Handbean.Agent.Compactor do
 
         case summarize_compaction(prepared, state, messages, opts) do
           {:ok, summary_text} ->
-            checkpoint_id =
+            checkpoint_result =
               fire_on_compaction_complete(
                 %{
                   first: prepared.first,
                   previous_summary: prepared.previous_summary,
                   messages_to_summarize: prepared.messages_to_summarize,
+                  recent: prepared.recent,
                   summary: summary_text
                 },
                 state
               )
 
-            compacted =
-              [
-                prepared.first,
-                build_summary_message(summary_text, checkpoint_id) | prepared.recent
-              ]
+            case checkpoint_result do
+              {:error, reason} ->
+                Logger.warning(fn ->
+                  "compaction checkpoint failed, retaining provenance-bearing fallback: #{inspect(reason)}"
+                end)
 
-            %{state | messages: compacted}
+                fallback_compact_state(state, messages)
+
+              result ->
+                checkpoint = checkpoint_from_result(result)
+                leading = if prepared.preserve_first?, do: [prepared.first], else: []
+
+                compacted =
+                  leading ++
+                    [build_summary_message(summary_text, checkpoint_id(checkpoint))] ++
+                    CompactionCheckpoint.context_messages(checkpoint,
+                      current_run_id: state.config.run_id
+                    ) ++ prepared.recent
+
+                %{state | messages: compacted}
+            end
 
           {:error, reason} ->
             Logger.warning(fn ->
@@ -165,7 +184,7 @@ defmodule Handbean.Agent.Compactor do
   end
 
   defp prepare_summary_compaction([first | rest], keep_recent_tokens) do
-    {previous_summary, tail} = pop_existing_summary(rest)
+    {previous_summary, tail, preserve_first?} = prepare_existing_context(first, rest)
 
     if tail == [] do
       :noop
@@ -181,6 +200,7 @@ defmodule Handbean.Agent.Compactor do
         {:ok,
          %{
            first: first,
+           preserve_first?: preserve_first?,
            previous_summary: previous_summary,
            messages_to_summarize: messages_to_summarize,
            recent: recent
@@ -191,20 +211,96 @@ defmodule Handbean.Agent.Compactor do
 
   defp prepare_summary_compaction(_, _keep_recent_tokens), do: :noop
 
-  defp align_entry_boundary(messages_to_summarize, [%Message{id: id} | _] = recent)
-       when is_binary(id) and id != "" do
-    case List.last(messages_to_summarize) do
-      %Message{id: ^id} ->
+  defp prepare_existing_context(first, rest) do
+    if summary_message?(first) do
+      {first, drop_checkpoint_context(rest, first.id), false}
+    else
+      {previous_summary, tail} = pop_existing_summary(rest)
+      {previous_summary, tail, true}
+    end
+  end
+
+  defp align_entry_boundary(messages_to_summarize, recent) do
+    {messages_to_summarize, recent} =
+      move_reordered_live_tail(messages_to_summarize, recent)
+
+    align_atomic_boundary(messages_to_summarize, recent)
+  end
+
+  defp align_atomic_boundary(messages_to_summarize, [recent_head | recent_tail] = recent) do
+    summarized_tail = List.last(messages_to_summarize)
+
+    cond do
+      keep_live_assistant_with_user?(summarized_tail, recent_head) ->
+        {Enum.drop(messages_to_summarize, -1), [summarized_tail | recent]}
+
+      same_entry?(summarized_tail, recent_head) ->
+        id = recent_head.id
         {same_entry, rest} = Enum.split_while(recent, &(&1.id == id))
         {messages_to_summarize ++ same_entry, rest}
 
-      _ ->
+      complete_tool_batch_boundary?(summarized_tail, recent_head) ->
+        {messages_to_summarize ++ [recent_head], recent_tail}
+
+      true ->
         {messages_to_summarize, recent}
     end
   end
 
-  defp align_entry_boundary(messages_to_summarize, recent),
+  defp align_atomic_boundary(messages_to_summarize, recent),
     do: {messages_to_summarize, recent}
+
+  defp move_reordered_live_tail(messages_to_summarize, [recent_head | _] = recent) do
+    if persisted_user_message?(recent_head) do
+      case last_live_assistant_index(messages_to_summarize) do
+        nil ->
+          {messages_to_summarize, recent}
+
+        index ->
+          {prefix, live_tail} = Enum.split(messages_to_summarize, index)
+          {prefix, live_tail ++ recent}
+      end
+    else
+      {messages_to_summarize, recent}
+    end
+  end
+
+  defp move_reordered_live_tail(messages_to_summarize, recent),
+    do: {messages_to_summarize, recent}
+
+  defp persisted_user_message?(%Message{role: :user, id: id}) when is_binary(id) and id != "",
+    do: true
+
+  defp persisted_user_message?(_message), do: false
+
+  defp last_live_assistant_index(messages) do
+    messages
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      {%Message{role: :assistant, id: nil}, index} -> index
+      _other -> nil
+    end)
+  end
+
+  defp keep_live_assistant_with_user?(
+         %Message{role: :assistant, id: nil},
+         %Message{role: :user, id: id}
+       )
+       when is_binary(id) and id != "",
+       do: true
+
+  defp keep_live_assistant_with_user?(_summarized, _recent), do: false
+
+  defp same_entry?(%Message{id: id}, %Message{id: id}) when is_binary(id) and id != "", do: true
+  defp same_entry?(_summarized, _recent), do: false
+
+  defp complete_tool_batch_boundary?(summarized, recent) do
+    call_ids = CompactionCheckpoint.message_tool_call_ids(summarized)
+    result_ids = CompactionCheckpoint.message_tool_result_ids(recent)
+
+    call_ids != [] and MapSet.new(call_ids) == MapSet.new(result_ids)
+  end
 
   defp summarize_compaction(prepared, %State{} = state, _messages, opts) do
     provider = state.config.provider
@@ -219,8 +315,10 @@ defmodule Handbean.Agent.Compactor do
         else: nil
 
     request_messages = [
-      Message.user(build_summary_prompt(messages_to_summarize, previous_summary, prepared))
+      Message.user(build_summary_prompt(messages_to_summarize, previous_summary, prepared, opts))
     ]
+
+    system_prompt = Keyword.get(opts, :summary_system_prompt, @summary_system_prompt)
 
     config =
       opts
@@ -246,7 +344,7 @@ defmodule Handbean.Agent.Compactor do
         "reasoning_effort"
       ])
       |> Map.put(:use_previous_response_id, false)
-      |> Map.put(:system_prompt, @summary_system_prompt)
+      |> Map.put(:system_prompt, system_prompt)
 
     Logger.warning(
       "[Compactor] summary_request system_prompt=isolated tools=0 " <>
@@ -264,7 +362,7 @@ defmodule Handbean.Agent.Compactor do
     end
   end
 
-  defp build_summary_prompt(messages_to_summarize, previous_summary, prepared) do
+  defp build_summary_prompt(messages_to_summarize, previous_summary, prepared, opts) do
     previous_summary_section =
       case previous_summary do
         %Message{} = message ->
@@ -275,6 +373,8 @@ defmodule Handbean.Agent.Compactor do
       end
 
     latest_request = prepared.recent |> Enum.reverse() |> Enum.find(&real_user_message?/1)
+
+    user_prompt = Keyword.get(opts, :summary_prompt, @summary_prompt)
 
     """
     The reference messages below remain outside the summarized history. Use them only
@@ -297,7 +397,7 @@ defmodule Handbean.Agent.Compactor do
     #{serialize_messages(messages_to_summarize)}
     </conversation>
 
-    #{@summary_prompt}
+    #{user_prompt}
     """
   end
 
@@ -493,10 +593,20 @@ defmodule Handbean.Agent.Compactor do
   end
 
   defp pop_existing_summary([message | rest]) do
-    if summary_message?(message), do: {message, rest}, else: {nil, [message | rest]}
+    if summary_message?(message) do
+      {message, drop_checkpoint_context(rest, message.id)}
+    else
+      {nil, [message | rest]}
+    end
   end
 
   defp pop_existing_summary([]), do: {nil, []}
+
+  defp drop_checkpoint_context([%Message{id: id} | rest], checkpoint_id)
+       when is_binary(id) and id == checkpoint_id,
+       do: drop_checkpoint_context(rest, checkpoint_id)
+
+  defp drop_checkpoint_context(rest, _id), do: rest
 
   defp summary_message?(%Message{role: :user, content: content}) when is_binary(content) do
     String.starts_with?(content, @summary_prefix)
@@ -540,13 +650,27 @@ defmodule Handbean.Agent.Compactor do
 
   defp compact_message(%Message{role: :assistant, content: text} = msg) when is_binary(text) do
     if String.length(text) > @truncate_length do
-      %{msg | content: String.slice(text, 0, @truncate_length) <> "..."}
+      provenance =
+        (msg.transcript_provenance || %{})
+        |> Map.put_new(:content_sha256, content_sha256(text))
+
+      %{
+        msg
+        | content: String.slice(text, 0, @truncate_length) <> "...",
+          transcript_provenance: provenance
+      }
     else
       msg
     end
   end
 
   defp compact_message(msg), do: msg
+
+  defp content_sha256(text) do
+    text
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+  end
 
   defp truncate_tool_result(block, limit) when is_map(block) do
     type = block_type(block)
@@ -752,7 +876,7 @@ defmodule Handbean.Agent.Compactor do
          _event,
          %State{config: %{on_compaction_complete: nil}}
        ),
-       do: nil
+       do: :not_configured
 
   defp fire_on_compaction_complete(
          event,
@@ -760,9 +884,11 @@ defmodule Handbean.Agent.Compactor do
        )
        when is_function(callback, 2) do
     case callback.(event, state) do
-      {:ok, %{"id" => id}} when is_binary(id) -> id
-      {:ok, %{id: id}} when is_binary(id) -> id
-      _ -> nil
+      {:ok, %{"id" => id} = checkpoint} when is_binary(id) -> {:ok, checkpoint}
+      {:ok, %{id: id} = checkpoint} when is_binary(id) -> {:ok, checkpoint}
+      {:error, reason} -> {:error, reason}
+      :ok -> :not_configured
+      other -> {:error, {:invalid_checkpoint_callback_result, other}}
     end
   rescue
     e ->
@@ -771,7 +897,7 @@ defmodule Handbean.Agent.Compactor do
           "Stacktrace: #{Exception.format_stacktrace(__STACKTRACE__)}"
       end)
 
-      nil
+      {:error, {:checkpoint_callback_exception, Exception.message(e)}}
   catch
     kind, payload ->
       Logger.warning(fn ->
@@ -779,8 +905,15 @@ defmodule Handbean.Agent.Compactor do
           "Stacktrace: #{Exception.format_stacktrace(__STACKTRACE__)}"
       end)
 
-      nil
+      {:error, {:checkpoint_callback_throw, kind, payload}}
   end
 
-  defp fire_on_compaction_complete(_, _), do: nil
+  defp fire_on_compaction_complete(_, _), do: :not_configured
+
+  defp checkpoint_from_result({:ok, checkpoint}), do: checkpoint
+  defp checkpoint_from_result(:not_configured), do: nil
+
+  defp checkpoint_id(%{"id" => id}) when is_binary(id), do: id
+  defp checkpoint_id(%{id: id}) when is_binary(id), do: id
+  defp checkpoint_id(_checkpoint), do: nil
 end

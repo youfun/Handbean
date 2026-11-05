@@ -126,6 +126,19 @@ defmodule Handbean.Agent.ConfigTest do
     end
   end
 
+  test "default_system_prompt/1 exposes only the same base used by default config construction" do
+    for enabled <- [false, true] do
+      base = Config.default_system_prompt(builtin_memory_enabled: enabled)
+      config = Config.from_opts(builtin_memory_enabled: enabled)
+
+      assert String.starts_with?(config.system_prompt, base)
+      assert base =~ "mem_recall" == enabled
+      refute base =~ "## Current checkout"
+      refute base =~ "## Project Instructions"
+      refute base =~ "## Host execution environment"
+    end
+  end
+
   test "free chat uses global memory unless privacy is local-only" do
     standard =
       Config.from_opts(

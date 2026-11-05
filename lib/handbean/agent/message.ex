@@ -5,7 +5,16 @@ defmodule Handbean.Agent.Message do
   Struct and helpers for building user, assistant, tool_use, and tool_result messages.
   """
 
-  defstruct [:role, :content, :tool_calls, :tool_use_id, :usage, :id, :name]
+  defstruct [
+    :role,
+    :content,
+    :tool_calls,
+    :tool_use_id,
+    :usage,
+    :id,
+    :name,
+    :transcript_provenance
+  ]
 
   @type role :: :user | :assistant | :tool_use | :tool_result
 
@@ -18,7 +27,8 @@ defmodule Handbean.Agent.Message do
           tool_use_id: String.t() | nil,
           usage: map() | nil,
           id: String.t() | nil,
-          name: String.t() | nil
+          name: String.t() | nil,
+          transcript_provenance: %{optional(:content_sha256) => String.t()} | nil
         }
 
   @doc "Create a user message."
