@@ -16,6 +16,7 @@ defmodule Handbean.Agent.Delegation.SessionData do
       mode: mode,
       child_opts: nil,
       wake_opts: wake_opts(context),
+      report_expected: mode == :background,
       status: :running,
       report: "",
       report_truncated?: false,
@@ -80,6 +81,8 @@ defmodule Handbean.Agent.Delegation.SessionData do
           :workspace_id,
           :worktree,
           :worktree_base,
+          :mode,
+          :report_expected,
           :status,
           :run_id,
           :runs

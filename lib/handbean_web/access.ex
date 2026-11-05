@@ -16,6 +16,12 @@ defmodule HandbeanWeb.Access do
   def init(opts), do: opts
 
   @impl Plug
+  def call(
+        %Plug.Conn{method: "POST", request_path: "/api/webhooks/github/remote-ci"} = conn,
+        _opts
+      ),
+      do: conn
+
   def call(conn, _opts) do
     case mode() do
       :local -> authorize_local(conn)

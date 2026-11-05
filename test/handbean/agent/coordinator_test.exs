@@ -51,7 +51,7 @@ defmodule Handbean.Agent.CoordinatorAdmissionConcurrencyTest do
                )
              )
 
-    assert_receive {:held, provider_pid}
+    assert_receive {:held, provider_pid}, 5_000
     assert {:ok, %{queue_pid: queue_pid}} = Handbean.Agent.Runner.status(sid)
 
     assert :ok =

@@ -37,6 +37,15 @@ defmodule Handbean.Agent.DelegationTest do
         {:error, reason} ->
           {:error, reason}
 
+        {:finish, text} ->
+          {:ok,
+           %{
+             stop_reason: :end_turn,
+             messages: [Message.assistant(text)],
+             usage: %{input_tokens: 7, output_tokens: 3},
+             response_metadata: %{}
+           }}
+
         :finish ->
           {:ok,
            %{
@@ -106,6 +115,7 @@ defmodule Handbean.Agent.DelegationTest do
         2_000 -> Process.demonitor(ref, [:flush])
       end
 
+      sync_runtime_observers()
       drain_runtime_tasks()
       sync_runtime_observers()
       if old_home, do: System.put_env("HOME", old_home), else: System.delete_env("HOME")
@@ -155,7 +165,7 @@ defmodule Handbean.Agent.DelegationTest do
   end
 
   defp sync_runtime_observers do
-    for name <- [Handbean.Runtime.TaskTracker, Handbean.Schedule.Recorder],
+    for name <- [Delegation, Handbean.Runtime.TaskTracker, Handbean.Schedule.Recorder],
         pid = Process.whereis(name),
         is_pid(pid) do
       :sys.get_state(pid)
@@ -275,7 +285,7 @@ defmodule Handbean.Agent.DelegationTest do
       |> Enum.map(fn {:ok, {:ok, _ack, details}} -> details end)
 
     assert length(results) == 4
-    assert Enum.all?(results, &(&1.status == :running))
+    assert Enum.all?(results, &(&1.status == :starting))
     assert length(Enum.uniq_by(results, & &1.child_conversation_id)) == 4
 
     children =
@@ -312,15 +322,169 @@ defmodule Handbean.Agent.DelegationTest do
     assert MapSet.subset?(ids, internal_ids)
 
     for id <- ids do
-      assert {:ok, entries} =
-               Handbean.ConversationTranscriptStore.list(id, access_context: context)
+      assert_eventually(fn ->
+        assert {:ok, entries} =
+                 Handbean.ConversationTranscriptStore.list(id, access_context: context)
 
-      inbound = Enum.filter(entries, &(&1["role"] == "user"))
-      assert [%{"sequence" => 1}] = inbound
+        inbound = Enum.filter(entries, &(&1["role"] == "user"))
+        assert [_inbound] = inbound
+
+        assert %{"report_status" => "available"} =
+                 Enum.find(entries, &(&1["delegation_report"] == true))
+
+        assert {:ok,
+                %{
+                  report_handoff: %{
+                    result_queryable?: true,
+                    delivery: :confirmed,
+                    receipt: :received,
+                    consumption: :pending
+                  }
+                }} = Delegation.status(context.conversation_id, :get, id)
+      end)
     end
   end
 
-  test "startup failures retain a sanitized stage-specific error", %{context: context} do
+  test "long background reports are durably bounded without stranding the reservation", %{
+    context: context
+  } do
+    assert {:ok, _ack, %{child_conversation_id: child_id}} =
+             Handbean.Tool.Builtin.Task.execute(
+               %{
+                 "task" => "Return a long report",
+                 "criteria" => "Preserve a bounded result",
+                 "background" => true
+               },
+               %{context | tool_call_id: "long-background"}
+             )
+
+    assert_receive {:provider, :child, child, _, _, _}, 2_000
+    child_ref = Process.monitor(child)
+    send(child, {:finish, String.duplicate("很长的证据", 4_000)})
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 2_000
+
+    assert_eventually(fn ->
+      assert {:ok, entries} =
+               Handbean.ConversationTranscriptStore.list(child_id, access_context: context)
+
+      report = Enum.find(entries, &(&1["delegation_report"] == true))
+      assert report["report_status"] == "available"
+      assert String.length(report["content"]) <= 8_000
+      assert report["content"] =~ "\"report_truncated?\":true"
+
+      assert {:ok,
+              %{
+                report_handoff: %{
+                  delivery: :confirmed,
+                  receipt: :received,
+                  consumption: :pending
+                }
+              }} = Delegation.status(context.conversation_id, :get, child_id)
+    end)
+  end
+
+  test "report encoding falls back when non-body metadata exceeds the handoff budget" do
+    job = %{
+      id: Ecto.UUID.generate(),
+      run_id: Ecto.UUID.generate(),
+      status: :completed,
+      text: "",
+      truncated?: false,
+      usage: %{},
+      diff: %{stat: String.duplicate("d", 20_000), base: String.duplicate("b", 20_000)},
+      error: nil,
+      profile: %{name: :researcher},
+      mode: :background
+    }
+
+    view = Handbean.Agent.Delegation.Report.finished(job)
+    assert is_binary(view.text)
+    assert String.length(view.text) <= 8_000
+    assert view.text =~ "truncated"
+  end
+
+  test "cancelling a background child suppresses its reserved report without waking parent", %{
+    context: context
+  } do
+    assert {:ok, _ack, %{child_conversation_id: child_id, child_run_id: child_run_id}} =
+             Handbean.Tool.Builtin.Task.execute(
+               %{
+                 "task" => "Wait for cancellation",
+                 "criteria" => "Do not finish first",
+                 "background" => true
+               },
+               %{context | tool_call_id: "cancel-background"}
+             )
+
+    assert_receive {:provider, :child, child, _, _, _}, 2_000
+    child_ref = Process.monitor(child)
+
+    assert {:ok, %{child_conversation_id: ^child_id, status: :cancelled}} =
+             Delegation.status(context.conversation_id, :cancel, child_id)
+
+    assert {:ok, cancelled_entries} =
+             Handbean.ConversationTranscriptStore.list(child_id, access_context: context)
+
+    assert %{"report_status" => "suppressed", "source_run" => ^child_run_id} =
+             Enum.find(cancelled_entries, &(&1["delegation_report"] == true))
+
+    refute Enum.any?(
+             Handbean.ConversationTranscriptStore.ConversationStore.pending_delegation_reports(),
+             fn {entry, _status} -> entry["source_run"] == child_run_id end
+           )
+
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 2_000
+
+    assert_eventually(fn ->
+      assert {:ok, entries} =
+               Handbean.ConversationTranscriptStore.list(child_id, access_context: context)
+
+      assert %{"report_status" => "suppressed", "source_run" => ^child_run_id} =
+               Enum.find(entries, &(&1["delegation_report"] == true))
+
+      assert {:ok, parent_entries} =
+               Handbean.ConversationTranscriptStore.list(context.conversation_id)
+
+      refute Enum.any?(parent_entries, &(&1["id"] == "handoff-" <> child_run_id))
+      refute Enum.any?(parent_entries, &(&1["source_run"] == child_run_id))
+    end)
+  end
+
+  test "parent cancellation suppresses a background report before closing the child", %{
+    context: context
+  } do
+    assert {:ok, _ack, %{child_conversation_id: child_id, child_run_id: child_run_id}} =
+             Handbean.Tool.Builtin.Task.execute(
+               %{
+                 "task" => "Wait for parent cancellation",
+                 "criteria" => "Do not finish first",
+                 "background" => true
+               },
+               %{context | tool_call_id: "parent-cancel-background"}
+             )
+
+    assert_receive {:provider, :child, child, _, _, _}, 2_000
+    child_ref = Process.monitor(child)
+
+    send(Delegation, {
+      :run_lifecycle,
+      context.conversation_id,
+      :run_end,
+      %{status: :cancelled}
+    })
+
+    :sys.get_state(Delegation)
+
+    assert {:ok, entries} =
+             Handbean.ConversationTranscriptStore.list(child_id, access_context: context)
+
+    assert %{"report_status" => "suppressed", "source_run" => ^child_run_id} =
+             Enum.find(entries, &(&1["delegation_report"] == true))
+
+    assert_receive {:DOWN, ^child_ref, :process, ^child, _}, 2_000
+  end
+
+  test "startup before durable reservation returns the stage-specific error", %{context: context} do
     missing = Path.join(context.working_directory, "missing-checkout")
 
     task =
@@ -331,17 +495,37 @@ defmodule Handbean.Agent.DelegationTest do
         )
       end)
 
-    assert {:ok, _text, %{child_conversation_id: child_id, status: :running}} =
+    assert {:error, {:startup_failed, :create_conversation, {:invalid_checkout_path, :not_found}}} =
              Task.await(task, 5_000)
 
-    assert_eventually(fn ->
-      assert {:ok, %{status: :startup_failed, error: error}} =
-               Delegation.status(context.conversation_id, :get, child_id)
+    assert_eventually(fn -> assert :sys.get_state(Delegation).jobs == %{} end)
+  end
 
-      assert error =~ "create_conversation"
-      assert error =~ "invalid_checkout_path"
-      refute error =~ missing
-    end)
+  test "reservation persistence failure is returned instead of background acknowledgement", %{
+    context: context
+  } do
+    trigger = "delegation_reservation_failure_#{System.unique_integer([:positive])}"
+
+    Handbean.Repo.query!("""
+    CREATE TRIGGER #{trigger}
+    BEFORE INSERT ON conversation_entries
+    WHEN NEW.content_type = 'conversation_handoff'
+    BEGIN
+      SELECT RAISE(ABORT, 'forced delegation reservation failure');
+    END
+    """)
+
+    on_exit(fn -> Handbean.Repo.query("DROP TRIGGER IF EXISTS #{trigger}") end)
+
+    assert {:error, {:startup_failed, :reserve_report, _reason}} =
+             Handbean.Tool.Builtin.Task.execute(
+               %{
+                 "task" => "Fail while reserving",
+                 "criteria" => "Do not acknowledge before persistence",
+                 "background" => true
+               },
+               %{context | tool_call_id: "reservation-failure"}
+             )
   end
 
   test "shorter deadline stops provider and Runner before returning", %{context: context} do

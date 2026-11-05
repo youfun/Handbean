@@ -42,29 +42,45 @@ defmodule Handbean.ConversationStore.Archive do
   def request_if_leaf(id), do: request(id, :leaf_only)
 
   defp request(id, mode) when is_binary(id) do
-    result =
-      Repo.transaction(fn ->
-        with {:ok, rows} <- Tree.subtree(id) do
-          case rows do
-            [%{id: ^id, status: "active"} | _] -> archive_rows(rows, mode)
-            _ -> Repo.rollback(:not_found)
-          end
-        else
-          {:error, reason} -> Repo.rollback(reason)
+    with {:ok, initial_rows} <- Tree.subtree(id) do
+      locked_ids = initial_rows |> Enum.map(& &1.id) |> Enum.sort()
+
+      with_conversation_locks(locked_ids, fn ->
+        result =
+          Repo.transaction(fn ->
+            with {:ok, rows} <- Tree.subtree(id),
+                 true <- Enum.all?(rows, &(&1.id in locked_ids)) do
+              case rows do
+                [%{id: ^id, status: "active"} | _] -> archive_rows(rows, mode)
+                _ -> Repo.rollback(:not_found)
+              end
+            else
+              false -> Repo.rollback(:archive_scope_changed)
+              {:error, reason} -> Repo.rollback(reason)
+            end
+          end)
+
+        case result do
+          {:ok, ids} ->
+            Enum.each(ids, &Handbean.ConversationStore.broadcast_updated/1)
+            {:ok, ids}
+
+          {:error, reason} ->
+            {:error, reason}
         end
       end)
-
-    case result do
-      {:ok, ids} ->
-        Enum.each(ids, &Handbean.ConversationStore.broadcast_updated/1)
-        {:ok, ids}
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
   defp request(_id, _mode), do: {:error, :not_found}
+
+  defp with_conversation_locks([], fun), do: fun.()
+
+  defp with_conversation_locks([id | rest], fun) do
+    Handbean.ConversationStore.with_model_selection_lock(id, fn ->
+      with_conversation_locks(rest, fun)
+    end)
+  end
 
   defp visible_active_conversation(id) do
     Repo.one(

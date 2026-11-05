@@ -8,6 +8,7 @@ defmodule Handbean.Conversations.Collaboration do
   delivery_unknown and a human may inspect/intervene in the target conversation.
   """
   alias Handbean.{ConversationStore, ConversationTranscriptStore, Conversations, WorkspaceStore}
+  alias Handbean.ConversationTranscriptStore.ConversationStore, as: TranscriptConversationStore
   alias Handbean.Agent.{ModelConfig, Reasoning}
   alias Handbean.Permissions.Boundary
 
@@ -30,7 +31,147 @@ defmodule Handbean.Conversations.Collaboration do
     :ok
   end
 
+  @doc false
+  def reserve_delegation_report(child_id, child_run_id, access_context \\ nil)
+
+  def reserve_delegation_report(child_id, child_run_id, access_context)
+      when is_binary(child_id) and is_binary(child_run_id) and
+             (is_map(access_context) or is_nil(access_context)) do
+    with {:ok, source} <- ConversationStore.get_summary(child_id),
+         true <- ConversationStore.internal?(source),
+         parent_id when is_binary(parent_id) <- ConversationStore.parent_conversation_id(source),
+         {:ok, target} <- ConversationStore.get_metadata(parent_id),
+         true <- source["workspace_id"] == target["workspace_id"] do
+      locked(source, fn ->
+        reserve_delegation_report_entry(source, target, child_run_id, access_context)
+      end)
+    else
+      false -> {:error, :invalid_delegation}
+      nil -> {:error, :invalid_delegation}
+      error -> error
+    end
+  end
+
+  def reserve_delegation_report(_child_id, _child_run_id, _access_context),
+    do: {:error, :invalid_input}
+
+  @doc false
+  def complete_delegation_report(child_id, child_run_id, message, opts \\ [])
+
+  def complete_delegation_report(child_id, child_run_id, message, opts)
+      when is_binary(child_id) and is_binary(child_run_id) and is_binary(message) and
+             is_list(opts) do
+    with true <- String.valid?(message) and String.length(message) <= 8_000,
+         {:ok, source} <- ConversationStore.get_summary(child_id),
+         true <- ConversationStore.internal?(source),
+         parent_id when is_binary(parent_id) <- ConversationStore.parent_conversation_id(source),
+         {:ok, target} <- ConversationStore.get_metadata(parent_id),
+         true <- source["workspace_id"] == target["workspace_id"],
+         {:ok, available} <-
+           locked(source, fn ->
+             prepare_delegation_report(source, target, child_run_id, message)
+           end) do
+      Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+      start_delegation_report_dispatch(source, target, available, opts)
+    else
+      false -> {:error, :invalid_delegation}
+      nil -> {:error, :invalid_delegation}
+      error -> error
+    end
+  end
+
+  def complete_delegation_report(_child_id, _child_run_id, _message, _opts),
+    do: {:error, :invalid_input}
+
+  @doc false
+  def delegation_report_status(child_id, child_run_id)
+      when is_binary(child_id) and is_binary(child_run_id) do
+    with {:ok, source} <- ConversationStore.get_summary(child_id),
+         true <- ConversationStore.internal?(source),
+         parent_id when is_binary(parent_id) <- ConversationStore.parent_conversation_id(source),
+         id = delegation_report_id(child_id, child_run_id),
+         {:ok, handoff} <- TranscriptConversationStore.delegation_report_entry(child_id, id),
+         true <- delegation_report_entry?(handoff, parent_id, child_run_id) do
+      {:ok, project_handoff_status(handoff, parent_id)}
+    else
+      nil -> {:error, :not_found}
+      false -> {:error, :invalid_delegation}
+      error -> error
+    end
+  end
+
+  def delegation_report_status(_child_id, _child_run_id), do: {:error, :invalid_input}
+
+  @doc false
+  def suppress_delegation_report(child_id, child_run_id)
+      when is_binary(child_id) and is_binary(child_run_id) do
+    with {:ok, source} <- ConversationStore.get_summary(child_id),
+         true <- ConversationStore.internal?(source),
+         parent_id when is_binary(parent_id) <- ConversationStore.parent_conversation_id(source),
+         {:ok, target} <- ConversationStore.get_metadata(parent_id) do
+      locked(source, fn ->
+        id = delegation_report_id(child_id, child_run_id)
+
+        with {:ok, entry} <- TranscriptConversationStore.delegation_report_entry(child_id, id),
+             true <- delegation_report_entry?(entry, target["id"], child_run_id) do
+          case {entry["report_status"], entry["delivery_status"]} do
+            {"pending", _delivery} ->
+              suppress_delegation_report_entry(child_id, id)
+
+            {"available", "not_dispatched"} ->
+              suppress_delegation_report_entry(child_id, id)
+
+            _settled ->
+              {:ok, receipt(entry)}
+          end
+        else
+          {:error, :not_found} -> {:error, :report_not_reserved}
+          false -> {:error, :idempotency_conflict}
+        end
+      end)
+    else
+      false -> {:error, :invalid_delegation}
+      nil -> {:error, :invalid_delegation}
+      error -> error
+    end
+  end
+
+  def suppress_delegation_report(_child_id, _child_run_id), do: {:error, :invalid_input}
+
+  defp suppress_delegation_report_entry(child_id, entry_id) do
+    with {:ok, suppressed} <-
+           ConversationTranscriptStore.update(child_id, entry_id, %{
+             "report_status" => "suppressed"
+           }) do
+      {:ok, receipt(suppressed)}
+    end
+  end
+
   def read_tools, do: @read_tools
+
+  @doc """
+  Inspect the durable state of a handoff sent by the caller conversation.
+
+  `:confirmed` delivery means a historical Coordinator acceptance was persisted;
+  it does not mean the target consumed the message or completed any work.
+  `result_queryable?` means only that the source reservation and its body exist.
+  No returned state authorizes automatic replay, including `:not_received`.
+  """
+  def handoff_status(message_id, context) when is_binary(message_id) and is_map(context) do
+    with {:ok, source} <- Conversations.identity(context),
+         {:ok, source_entries} <- ConversationTranscriptStore.list(source["id"]),
+         %{"content_type" => "conversation_handoff"} = handoff <-
+           Enum.find(source_entries, &(&1["id"] == message_id)),
+         target_id when is_binary(target_id) <- handoff["target"],
+         {:ok, _target} <- Conversations.authorize(context, target_id, :read) do
+      {:ok, project_handoff_status(handoff, target_id)}
+    else
+      nil -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  def handoff_status(_message_id, _context), do: {:error, :invalid_input}
 
   def read_only?(context) when is_map(context) do
     case ConversationStore.get_metadata(context[:conversation_id]) do
@@ -419,6 +560,267 @@ defmodule Handbean.Conversations.Collaboration do
       collab == spec
   end
 
+  defp reserve_delegation_report_entry(source, target, child_run_id, access_context) do
+    id = delegation_report_id(source["id"], child_run_id)
+
+    entry = %{
+      "id" => id,
+      "content_type" => "conversation_handoff",
+      "role" => "system",
+      "content" => "",
+      "target" => target["id"],
+      "delivery_status" => "not_dispatched",
+      "request_id" => id,
+      "handoff_id" => id,
+      "source_conversation" => source["id"],
+      "source_run" => child_run_id,
+      "run_id" => child_run_id,
+      "important" => true,
+      "purpose" => "notification",
+      "covered_inbound_ids" => [],
+      "automatic_report" => true,
+      "delegation_report" => true,
+      "report_status" => "pending",
+      "source_workspace_id" => source["workspace_id"],
+      "target_workspace_id" => target["workspace_id"]
+    }
+
+    case ConversationTranscriptStore.append(source["id"], entry) do
+      {:ok, saved} ->
+        notify(source["id"])
+        {:ok, receipt(saved)}
+
+      {:error, :duplicate_id} ->
+        read_opts = if is_map(access_context), do: [access_context: access_context], else: []
+
+        with {:ok, entries} <- ConversationTranscriptStore.list(source["id"], read_opts),
+             %{} = existing <- Enum.find(entries, &(&1["id"] == id)),
+             true <- delegation_report_entry?(existing, target["id"], child_run_id) do
+          {:ok, receipt(existing)}
+        else
+          nil -> {:error, :not_found}
+          false -> {:error, :idempotency_conflict}
+          error -> error
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp prepare_delegation_report(source, target, child_run_id, message) do
+    id = delegation_report_id(source["id"], child_run_id)
+
+    with {:ok, entry} <- TranscriptConversationStore.delegation_report_entry(source["id"], id),
+         true <- delegation_report_entry?(entry, target["id"], child_run_id) do
+      case entry["report_status"] do
+        "pending" ->
+          persist_available_delegation_report(source, target, entry, message)
+
+        "available" ->
+          if entry["content"] == message,
+            do: {:ok, entry},
+            else: {:error, :idempotency_conflict}
+
+        _ ->
+          {:error, :idempotency_conflict}
+      end
+    else
+      {:error, :not_found} -> {:error, :report_not_reserved}
+      false -> {:error, :idempotency_conflict}
+    end
+  end
+
+  defp persist_available_delegation_report(source, target, entry, message) do
+    try do
+      case ConversationTranscriptStore.update(source["id"], entry["id"], %{
+             "content" => message,
+             "fingerprint" => digest({target["id"], message, "follow_up", "notification"}),
+             "report_status" => "available",
+             "delivery_status" => "not_dispatched"
+           }) do
+        {:error, _reason} = error ->
+          Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+          error
+
+        success ->
+          success
+      end
+    rescue
+      error ->
+        Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+        {:error, error}
+    catch
+      :exit, reason ->
+        Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+        {:error, reason}
+    end
+  end
+
+  defp start_delegation_report_dispatch(source, target, available, opts) do
+    case Task.Supervisor.start_child(Handbean.AgentRunTaskSupervisor, fn ->
+           case claim_delegation_report_dispatch(source, target, available) do
+             {:claimed, entry} ->
+               dispatch_available_delegation_report(
+                 source,
+                 target,
+                 entry,
+                 entry["content"],
+                 opts
+               )
+
+             {:error, _reason} ->
+               Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+               :ok
+
+             _settled ->
+               :ok
+           end
+         end) do
+      {:ok, _pid} ->
+        notify(source["id"])
+        {:ok, receipt(available)}
+
+      {:error, reason} ->
+        Handbean.Agent.TranscriptRecovery.retry_delegation_reports()
+        {:error, {:dispatch_worker_unavailable, reason}}
+    end
+  end
+
+  defp claim_delegation_report_dispatch(source, target, available) do
+    locked(source, fn ->
+      with {:ok, entry} <-
+             TranscriptConversationStore.delegation_report_entry(source["id"], available["id"]),
+           true <- delegation_report_entry?(entry, target["id"], available["source_run"]) do
+        case {entry["report_status"], entry["delivery_status"]} do
+          {"available", "not_dispatched"} ->
+            case parent_run_disposition(source) do
+              :cancelled ->
+                case ConversationTranscriptStore.update(source["id"], entry["id"], %{
+                       "report_status" => "suppressed"
+                     }) do
+                  {:ok, settled} -> {:settled, settled}
+                  {:error, _reason} = error -> error
+                end
+
+              :open ->
+                if target_accepts_automatic_report?(target["id"]) do
+                  case ConversationTranscriptStore.update(source["id"], entry["id"], %{
+                         "delivery_status" => "delivery_unknown"
+                       }) do
+                    {:ok, claimed} -> {:claimed, claimed}
+                    {:error, _reason} = error -> error
+                  end
+                else
+                  case ConversationTranscriptStore.update(source["id"], entry["id"], %{
+                         "delivery_status" => "target_unavailable"
+                       }) do
+                    {:ok, settled} -> {:settled, settled}
+                    {:error, _reason} = error -> error
+                  end
+                end
+
+              {:error, reason} ->
+                {:error, {:parent_status_unavailable, reason}}
+            end
+
+          _settled ->
+            {:settled, entry}
+        end
+      else
+        {:error, :not_found} -> {:error, :report_not_reserved}
+        false -> {:error, :idempotency_conflict}
+      end
+    end)
+  end
+
+  defp dispatch_available_delegation_report(source, target, entry, message, opts) do
+    if target_accepts_automatic_report?(target["id"]) do
+      do_dispatch_available_delegation_report(source, target, entry, message, opts)
+    else
+      ConversationTranscriptStore.update(source["id"], entry["id"], %{
+        "delivery_status" => "target_unavailable"
+      })
+
+      notify(source["id"])
+    end
+  end
+
+  defp do_dispatch_available_delegation_report(source, target, entry, message, opts) do
+    workspace_path = source["checkout_path"] || target["checkout_path"]
+
+    context = %{
+      conversation_id: source["id"],
+      workspace_id: source["workspace_id"],
+      run_id: entry["source_run"],
+      conversation_run_opts:
+        if(is_binary(workspace_path),
+          do: [workspace_path: workspace_path, working_directory: workspace_path],
+          else: []
+        ),
+      delegation_wake_opts: opts
+    }
+
+    case dispatch(
+           entry["id"],
+           entry["handoff_id"],
+           message,
+           "follow_up",
+           true,
+           context,
+           source,
+           target,
+           "notification",
+           true
+         ) do
+      {:ok, ack} ->
+        ConversationTranscriptStore.update(source["id"], entry["id"], %{
+          "delivery_status" => Atom.to_string(ack.action),
+          "run_id" => ack.run_id
+        })
+
+      {:error, _reason} ->
+        :ok
+    end
+
+    notify(source["id"])
+    notify(target["id"])
+  end
+
+  defp parent_run_disposition(source) do
+    parent_id = ConversationStore.parent_conversation_id(source)
+    parent_run_id = source["parent_run_id"]
+
+    if is_binary(parent_id) and is_binary(parent_run_id) do
+      case TranscriptConversationStore.run_status(parent_id, parent_run_id) do
+        {:ok, "cancelled"} -> :cancelled
+        {:ok, _status} -> :open
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, :invalid_parent_run}
+    end
+  end
+
+  defp target_accepts_automatic_report?(target_id) do
+    case ConversationStore.get_metadata(target_id) do
+      {:ok, target} ->
+        ConversationStore.lifecycle_status(target_id) == :active and
+          not ConversationStore.archived_conversation?(target)
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  defp delegation_report_entry?(entry, target_id, child_run_id) do
+    entry["content_type"] == "conversation_handoff" and entry["delegation_report"] == true and
+      entry["target"] == target_id and entry["source_run"] == child_run_id
+  end
+
+  defp delegation_report_id(child_id, child_run_id),
+    do: "handoff-" <> digest({child_id, child_run_id, "delegation-report"})
+
   defp deliver(input, context, source, target, important, trusted \\ %{}) do
     authorization_operation = trusted[:authorization_operation] || :send
 
@@ -678,6 +1080,28 @@ defmodule Handbean.Conversations.Collaboration do
     end
   end
 
+  defp pinned_run_opts(target, %{delegation_wake_opts: opts} = context)
+       when is_list(opts) and opts != [] do
+    if Keyword.has_key?(opts, :provider_config) do
+      with {:ok, workspace} <-
+             workspace_facts(target["workspace_id"], target["checkout_path"], context),
+           path when is_binary(path) and path != "" <- workspace["path"],
+           checkout when is_binary(checkout) and checkout != "" <-
+             target["checkout_path"] || workspace["default_checkout_path"] || path,
+           true <- File.dir?(checkout) do
+        {:ok,
+         opts
+         |> Keyword.drop([:run_id, :run_supervisor, :delegation_owner, :on_event])
+         |> Keyword.put(:workspace_path, path)
+         |> Keyword.put(:working_directory, checkout)}
+      else
+        _ -> pinned_run_opts(target, Map.delete(context, :delegation_wake_opts))
+      end
+    else
+      pinned_run_opts(target, Map.delete(context, :delegation_wake_opts))
+    end
+  end
+
   defp pinned_run_opts(target, context) do
     run_opts = context[:conversation_run_opts] || []
 
@@ -928,6 +1352,43 @@ defmodule Handbean.Conversations.Collaboration do
 
   defp automatic_request_id(run_id, peer, handoff_id, status),
     do: "terminal-" <> digest({run_id, peer, handoff_id, to_string(status)})
+
+  defp project_handoff_status(handoff, target_id) do
+    base = %{
+      result_queryable?: is_binary(handoff["content"]) and String.trim(handoff["content"]) != "",
+      delivery:
+        if(handoff["delivery_status"] in ["started", "enqueued"],
+          do: :confirmed,
+          else: :unknown
+        ),
+      receipt: :unknown,
+      consumption: :unknown,
+      target_run_id: nil,
+      consumed_run_id: nil
+    }
+
+    case ConversationTranscriptStore.list(target_id) do
+      {:ok, target_entries} ->
+        case Enum.find(target_entries, &(&1["id"] == handoff["id"])) do
+          nil ->
+            %{base | receipt: :not_received}
+
+          inbound ->
+            consumed? = inbound["consumption"] == "consumed"
+
+            %{
+              base
+              | receipt: :received,
+                consumption: if(consumed?, do: :consumed, else: :pending),
+                target_run_id: inbound["run_id"] || handoff["run_id"],
+                consumed_run_id: if(consumed?, do: inbound["consumed_run_id"])
+            }
+        end
+
+      {:error, _reason} ->
+        base
+    end
+  end
 
   defp receipt(entry),
     do: %{

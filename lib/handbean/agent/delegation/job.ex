@@ -29,7 +29,7 @@ defmodule Handbean.Agent.Delegation.Job do
       kind: :initial,
       forward?: false,
       from: if(sync?, do: from),
-      reply_to: nil,
+      reply_to: if(mode == :background, do: from),
       parent_ref: if(sync?, do: Process.monitor(context.runner_pid)),
       caller_ref: if(sync?, do: Process.monitor(elem(from, 0))),
       parent_context: if(sync?, do: Map.take(context, [:conversation_id, :run_id, :runner_pid])),

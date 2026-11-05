@@ -164,6 +164,9 @@ defmodule Handbean.Permissions.ToolPolicy do
       name == "schedule" ->
         schedule_decision(policy, call)
 
+      name == "wait_for_remote_ci" ->
+        remote_ci_decision(policy, call)
+
       # Capability deny: wrapping agent-browser stays denied even when bash
       # leaves the OS sandbox. YOLO skips this deny below.
       bash_browser_mode = bash_browser_decision(policy, name, call) ->
@@ -254,6 +257,13 @@ defmodule Handbean.Permissions.ToolPolicy do
   defp schedule_update_prompts?(input) do
     Map.has_key?(input, "rule") or Map.has_key?(input, :rule) or
       Map.has_key?(input, "instruction") or Map.has_key?(input, :instruction)
+  end
+
+  defp remote_ci_decision(policy, call) do
+    input = Handbean.Utils.SafeMap.get_any(call, :input, "input") || %{}
+    action = to_string(Handbean.Utils.SafeMap.get_any(input, "action", :action) || "")
+
+    if action in ["list", "get"], do: :auto, else: escalate(policy)
   end
 
   defp computer_decision(policy, call) do

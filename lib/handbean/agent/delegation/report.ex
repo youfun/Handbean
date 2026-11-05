@@ -3,7 +3,11 @@ defmodule Handbean.Agent.Delegation.Report do
 
   require Logger
 
-  alias Handbean.Agent.{Coordinator, ErrorReporter}
+  alias Handbean.Agent.ErrorReporter
+  alias Handbean.ConversationTranscriptStore.ConversationStore, as: TranscriptConversationStore
+  alias Handbean.Conversations.Collaboration
+
+  @max_report_chars 8_000
 
   def progress(job, tool, now, interval_ms) do
     job = %{job | current_tool: tool}
@@ -83,11 +87,11 @@ defmodule Handbean.Agent.Delegation.Report do
   end
 
   def background_ack(job) do
-    "Subagent started in the background. Its report arrives later as a follow-up message; " <>
-      "do not assume its findings before then.\n" <>
+    "Subagent accepted in the background after its report responsibility was persisted. " <>
+      "Its report arrives later as a follow-up message; do not assume its findings before then.\n" <>
       Handbean.JSON.encode!(%{
         child_conversation_id: job.id,
-        status: :running,
+        status: :starting,
         subagent_type: job.profile.name,
         mode: :background
       })
@@ -154,46 +158,58 @@ defmodule Handbean.Agent.Delegation.Report do
     )
   end
 
-  def queue(state, session, text, owner, flush_ms) do
-    case state.reports[session.parent_id] do
-      nil ->
-        Process.send_after(owner, {:flush_reports, session.parent_id}, flush_ms)
-        put_in(state.reports[session.parent_id], {session.wake_opts, [text]})
+  def deliver(session, text) do
+    case Collaboration.complete_delegation_report(
+           session.id,
+           session.run_id,
+           text,
+           session.wake_opts || []
+         ) do
+      {:ok, _receipt} ->
+        :ok
 
-      {wake_opts, texts} ->
-        put_in(
-          state.reports[session.parent_id],
-          {wake_opts || session.wake_opts, texts ++ [text]}
+      {:error, reason} ->
+        Logger.warning(
+          "[Delegation] report handoff not completed child=#{session.id} " <>
+            "child_run=#{session.run_id}: #{inspect(reason)}"
         )
+
+        {:error, reason}
     end
   end
 
-  def deliver(parent_id, {wake_opts, texts}) do
-    text = Enum.join(texts, "\n\n")
-
-    if wake_opts do
-      opts =
-        Keyword.merge(wake_opts,
-          deliver_as: :follow_up,
-          source: :delegation,
-          channel: :internal,
-          require_running?: not Application.get_env(:handbean, :subagent_wake_parent, true)
-        )
-
-      Task.Supervisor.start_child(Handbean.AgentRunTaskSupervisor, fn ->
-        case Coordinator.add_message(parent_id, text, opts) do
-          {:ok, _} ->
-            :ok
-
-          {:error, reason} ->
-            Logger.info(
-              "[Delegation] report not delivered parent=#{parent_id}: #{inspect(reason)}"
-            )
-        end
-      end)
+  def suppress(session) do
+    case Collaboration.suppress_delegation_report(session.id, session.run_id) do
+      {:ok, _receipt} -> :ok
+      {:error, :report_not_reserved} -> :ok
+      {:error, reason} -> {:error, reason}
     end
+  end
 
-    :ok
+  def recovered_text(child_id, run_id, status) do
+    with {:ok, entry} <-
+           TranscriptConversationStore.last_final_assistant_message(child_id, run_id) do
+      report =
+        case entry do
+          nil -> "No non-empty final result was persisted before the run ended."
+          %{"content" => content} -> content
+        end
+
+      data = %{
+        child_conversation_id: child_id,
+        child_run_id: run_id,
+        status: status,
+        report: report,
+        report_truncated?: false,
+        recovered_from_persistent_transcript: true
+      }
+
+      {:ok,
+       encoded_report(
+         "Recovered background subagent report (requires parent review):\n",
+         data
+       )}
+    end
   end
 
   def public_error(nil), do: nil
@@ -207,8 +223,71 @@ defmodule Handbean.Agent.Delegation.Report do
   defp report_text(job) do
     data = public_details(job, job.status)
 
-    "Background subagent report for child_conversation_id #{job.id} (requires your review; " <>
-      "use task_status to follow up):\n" <> Handbean.JSON.encode!(data)
+    encoded_report(
+      "Background subagent report for child_conversation_id #{job.id} (requires your review; " <>
+        "use task_status to follow up):\n",
+      data
+    )
+  end
+
+  defp encoded_report(prefix, data) do
+    data = bound_report_metadata(data)
+    message = prefix <> Handbean.JSON.encode!(data)
+
+    if String.length(message) <= @max_report_chars do
+      message
+    else
+      report = data[:report] || ""
+      data = Map.put(data, :report_truncated?, true)
+      fit_report(prefix, data, report, 0, String.length(report), nil)
+    end
+  end
+
+  defp fit_report(prefix, data, _report, low, high, best) when low > high,
+    do: best || minimal_report(prefix, data)
+
+  defp fit_report(prefix, data, report, low, high, best) do
+    size = div(low + high, 2)
+
+    message =
+      prefix <> Handbean.JSON.encode!(Map.put(data, :report, String.slice(report, 0, size)))
+
+    if String.length(message) <= @max_report_chars do
+      fit_report(prefix, data, report, size + 1, high, message)
+    else
+      fit_report(prefix, data, report, low, size - 1, best)
+    end
+  end
+
+  defp bound_report_metadata(data) do
+    data
+    |> Map.update(:diff_stat, nil, &bounded_json_value(&1, 1_000))
+    |> Map.update(:usage, nil, &bounded_json_value(&1, 1_000))
+    |> Map.update(:worktree_base, nil, &bounded_json_value(&1, 500))
+  end
+
+  defp bounded_json_value(nil, _max_chars), do: nil
+
+  defp bounded_json_value(value, max_chars) do
+    if String.length(Handbean.JSON.encode!(value)) <= max_chars,
+      do: value,
+      else: "[truncated]"
+  end
+
+  defp minimal_report(prefix, data) do
+    minimal = %{
+      child_conversation_id: data[:child_conversation_id],
+      child_run_id: data[:child_run_id],
+      status: data[:status],
+      report: "Report metadata exceeded the handoff budget.",
+      report_truncated?: true
+    }
+
+    message = prefix <> Handbean.JSON.encode!(minimal)
+
+    if String.length(message) <= @max_report_chars,
+      do: message,
+      else: "Delegated report metadata exceeded the handoff budget."
   end
 
   defp startup_stage({:startup_failed, stage, _reason}) when is_atom(stage), do: stage

@@ -422,6 +422,144 @@ defmodule Handbean.ConversationTranscriptStore.ConversationStore do
   end
 
   @doc false
+  def delegation_report_entry(conversation_id, entry_id)
+      when is_binary(conversation_id) and is_binary(entry_id) do
+    case Repo.one(
+           from entry in ConversationEntry,
+             where:
+               entry.conversation_id == ^conversation_id and entry.entry_id == ^entry_id and
+                 entry.content_type == "conversation_handoff" and
+                 fragment("json_extract(?, '$.delegation_report') = 1", entry.payload)
+         ) do
+      nil -> {:error, :not_found}
+      entry -> {:ok, public_entry(entry)}
+    end
+  end
+
+  def delegation_report_entry(_conversation_id, _entry_id), do: {:error, :not_found}
+
+  @doc false
+  def last_final_assistant_message(conversation_id, run_id)
+      when is_binary(conversation_id) and is_binary(run_id) do
+    case Repo.one(
+           from entry in ConversationEntry,
+             where:
+               entry.conversation_id == ^conversation_id and entry.run_id == ^run_id and
+                 entry.role == "assistant" and entry.phase in ["final", "final_answer"] and
+                 entry.status not in ["streaming", "error", "cancelled"] and
+                 not is_nil(entry.content) and entry.content != "",
+             order_by: [desc: entry.sequence],
+             limit: 1
+         ) do
+      nil -> {:ok, nil}
+      entry -> {:ok, public_entry(entry)}
+    end
+  end
+
+  def last_final_assistant_message(_conversation_id, _run_id), do: {:error, :invalid_run}
+
+  @doc false
+  def run_status(conversation_id, run_id)
+      when is_binary(conversation_id) and is_binary(run_id) do
+    case Repo.one(
+           from run in ConversationRun,
+             where: run.conversation_id == ^conversation_id and run.run_id == ^run_id,
+             select: run.status
+         ) do
+      nil -> {:error, :not_found}
+      status -> {:ok, status}
+    end
+  end
+
+  def run_status(_conversation_id, _run_id), do: {:error, :not_found}
+
+  @doc false
+  def delegation_report_cutoffs do
+    %{
+      undispatched:
+        Repo.one(
+          from entry in ConversationEntry,
+            where:
+              fragment("? = 'conversation_handoff'", entry.content_type) and
+                fragment("json_extract(?, '$.delegation_report') = 1", entry.payload) and
+                fragment("json_extract(?, '$.report_status') = 'available'", entry.payload) and
+                fragment(
+                  "json_extract(?, '$.delivery_status') = 'not_dispatched'",
+                  entry.payload
+                ),
+            select: max(entry.id)
+        ),
+      pending:
+        Repo.one(
+          from entry in ConversationEntry,
+            left_join: run in ConversationRun,
+            on: run.conversation_id == entry.conversation_id and run.run_id == entry.run_id,
+            where:
+              fragment("? = 'conversation_handoff'", entry.content_type) and
+                fragment("json_extract(?, '$.delegation_report') = 1", entry.payload) and
+                fragment("json_extract(?, '$.report_status') = 'pending'", entry.payload) and
+                (is_nil(run.run_id) or run.status not in ["running", "interrupted"]),
+            select: max(entry.id)
+        )
+    }
+  end
+
+  @doc false
+  def undispatched_delegation_reports(limit \\ 100, opts \\ [])
+      when is_integer(limit) and limit > 0 and limit <= 100 and is_list(opts) do
+    after_id = Keyword.get(opts, :after_id, 0)
+    through_id = Keyword.get(opts, :through_id)
+
+    query =
+      from(entry in ConversationEntry,
+        where:
+          entry.id > ^after_id and
+            fragment("? = 'conversation_handoff'", entry.content_type) and
+            fragment("json_extract(?, '$.delegation_report') = 1", entry.payload) and
+            fragment("json_extract(?, '$.report_status') = 'available'", entry.payload) and
+            fragment("json_extract(?, '$.delivery_status') = 'not_dispatched'", entry.payload),
+        order_by: [asc: entry.id],
+        limit: ^limit
+      )
+
+    query =
+      if is_integer(through_id), do: where(query, [entry], entry.id <= ^through_id), else: query
+
+    query
+    |> Repo.all()
+    |> Enum.map(&recovery_entry/1)
+  end
+
+  @doc false
+  def pending_delegation_reports(limit \\ 100, opts \\ [])
+      when is_integer(limit) and limit > 0 and limit <= 100 and is_list(opts) do
+    after_id = Keyword.get(opts, :after_id, 0)
+    through_id = Keyword.get(opts, :through_id)
+
+    query =
+      from(entry in ConversationEntry,
+        left_join: run in ConversationRun,
+        on: run.conversation_id == entry.conversation_id and run.run_id == entry.run_id,
+        where:
+          entry.id > ^after_id and
+            fragment("? = 'conversation_handoff'", entry.content_type) and
+            fragment("json_extract(?, '$.delegation_report') = 1", entry.payload) and
+            fragment("json_extract(?, '$.report_status') = 'pending'", entry.payload) and
+            (is_nil(run.run_id) or run.status not in ["running", "interrupted"]),
+        order_by: [asc: entry.id],
+        limit: ^limit,
+        select: {entry, run.status}
+      )
+
+    query =
+      if is_integer(through_id), do: where(query, [entry], entry.id <= ^through_id), else: query
+
+    query
+    |> Repo.all()
+    |> Enum.map(fn {entry, status} -> {recovery_entry(entry), status} end)
+  end
+
+  @doc false
   def unfinished_runs do
     assistant_runs =
       from(entry in ConversationEntry,
@@ -886,6 +1024,9 @@ defmodule Handbean.ConversationTranscriptStore.ConversationStore do
       updated_at: parse_time(entry["updated_at"]) || now()
     }
   end
+
+  defp recovery_entry(entry),
+    do: entry |> public_entry() |> Map.put("recovery_cursor", entry.id)
 
   @doc false
   def public_entry(row) do

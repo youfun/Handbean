@@ -75,7 +75,9 @@ defmodule Handbean.Application do
           Handbean.Schedule.Recorder
         ] ++
         mcp_children() ++
-        [Handbean.EndpointAdapter.implementation()] ++ recovery_children()
+        [Handbean.EndpointAdapter.implementation()] ++
+        recovery_children() ++
+        [Handbean.RemoteCI.Dispatcher]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options

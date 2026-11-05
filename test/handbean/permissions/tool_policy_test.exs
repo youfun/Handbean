@@ -260,6 +260,24 @@ defmodule Handbean.Permissions.ToolPolicyTest do
     assert ToolPolicy.from_workspace(root) |> ToolPolicy.decision(call("write")) == :auto
   end
 
+  test "remote CI wait registration and cancellation require approval" do
+    auto = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "auto"}})
+    yolo = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "yolo"}})
+    deny = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "deny"}})
+
+    for action <- ["list", "get"] do
+      assert ToolPolicy.decision(auto, call("wait_for_remote_ci", %{"action" => action})) == :auto
+      assert ToolPolicy.decision(deny, call("wait_for_remote_ci", %{"action" => action})) == :auto
+    end
+
+    for action <- ["register", "cancel"] do
+      call = call("wait_for_remote_ci", %{"action" => action})
+      assert ToolPolicy.decision(auto, call) == :prompt
+      assert ToolPolicy.decision(yolo, call) == :auto
+      assert ToolPolicy.decision(deny, call) == :deny
+    end
+  end
+
   test "malformed permission sections cannot discard restrictions and grant auto access" do
     for tools <- [nil, [], %{"deny" => "bash"}, %{"per_tool" => []}, %{"mcp" => "deny"}] do
       policy = ToolPolicy.from_settings(%{"tools" => tools}, %{"bash" => :auto}, ["bash"])

@@ -118,6 +118,14 @@ config :handbean, :access,
   username: access_username,
   password: access_password
 
+case System.get_env("HANDBEAN_GITHUB_WEBHOOK_SECRET") do
+  secret when is_binary(secret) and byte_size(secret) >= 16 ->
+    config :handbean, :remote_ci_github, webhook_secret: secret
+
+  _missing ->
+    :ok
+end
+
 # The browser enrollment flow generates and persists VAPID keys automatically.
 # The operator supplies a contact URI, never a private key in frontend config.
 if config_env() != :test do

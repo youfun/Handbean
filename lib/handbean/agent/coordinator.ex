@@ -27,7 +27,8 @@ defmodule Handbean.Agent.Coordinator do
   defp do_add_message(conversation_id, content, opts) do
     {content, opts} = stamp_message_ids(content, opts)
 
-    with :ok <- Handbean.Storage.Health.check_write(),
+    with :ok <- validate_automatic_report_target(conversation_id, opts),
+         :ok <- Handbean.Storage.Health.check_write(),
          :ok <- RunOptions.validate(opts),
          :ok <- validate_conversation_access(conversation_id, opts),
          :ok <- reserve_operation(conversation_id, content, opts) do
@@ -39,6 +40,27 @@ defmodule Handbean.Agent.Coordinator do
         end
 
       maybe_release_unaccepted(result, conversation_id, content, opts)
+    end
+  end
+
+  defp validate_automatic_report_target(conversation_id, opts) do
+    origin = Keyword.get(opts, :origin, %{})
+
+    if Map.get(origin, "automatic_report", Map.get(origin, :automatic_report, false)) do
+      case Handbean.ConversationStore.get_metadata(conversation_id) do
+        {:ok, conversation} ->
+          if Handbean.ConversationStore.lifecycle_status(conversation_id) == :active and
+               not Handbean.ConversationStore.archived_conversation?(conversation) do
+            :ok
+          else
+            {:error, :target_unavailable}
+          end
+
+        {:error, _reason} ->
+          {:error, :target_unavailable}
+      end
+    else
+      :ok
     end
   end
 

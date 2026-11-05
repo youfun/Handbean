@@ -55,7 +55,11 @@ defmodule Handbean.PubSub.Projection do
     history_page(id, max(count, 100), nil, [])
   end
 
-  @internal_content_types MapSet.new(["model_compaction", "memory_reflection"])
+  @internal_content_types MapSet.new([
+                            "memory_reflection",
+                            "model_compaction",
+                            "remote_ci_fact"
+                          ])
 
   @doc "Hide internal transcript records from user-facing projections."
   def visible_entries(entries) when is_list(entries) do

@@ -59,6 +59,12 @@ defmodule HandbeanWeb.Router do
     get "/sw.js", WebPushController, :service_worker
   end
 
+  scope "/api/webhooks", HandbeanWeb do
+    pipe_through :api
+
+    post "/github/remote-ci", RemoteCIWebhookController, :github
+  end
+
   scope "/api/web-push", HandbeanWeb do
     pipe_through :browser_api
 

@@ -16,11 +16,14 @@ defmodule Handbean.Agent.Delegation do
   A started child keeps a session record so the user or the parent can send
   it direct messages: a steer while it runs, a follow-up run after it ends.
   Follow-ups reuse the child's original run opts, so a message can never widen
-  the child's tools, model, or workspace. Sessions live in memory only.
+  the child's tools, model, or workspace. Live session state stays in memory;
+  background report handoffs are reserved in the durable child transcript.
 
   This is a trusted runtime policy, not a sandbox for malicious VM code.
   """
   use GenServer
+
+  require Logger
 
   alias Handbean.Agent.{Coordinator, Delegation.Policy}
 
@@ -28,12 +31,12 @@ defmodule Handbean.Agent.Delegation do
 
   alias Handbean.Agent.Subagent.{Profile, Worktree}
   alias Handbean.ConversationStore
+  alias Handbean.Conversations.Collaboration
   alias Handbean.PubSub.Session
 
   @global_limit 16
   @session_limit 64
   @progress_interval_ms 1_000
-  @report_flush_ms 50
   @table :handbean_delegation_active
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -120,6 +123,94 @@ defmodule Handbean.Agent.Delegation do
     call({:resume_task, parent_id, child_ref})
   end
 
+  @doc "Capture a stable upper bound for one restart report-recovery round."
+  def report_recovery_cutoffs do
+    Handbean.ConversationTranscriptStore.ConversationStore.delegation_report_cutoffs()
+  end
+
+  @doc "Recover one fair, bounded page from each durable report state."
+  def recover_reports(opts \\ []) when is_list(opts) do
+    store = Handbean.ConversationTranscriptStore.ConversationStore
+    cursors = Keyword.get(opts, :cursors, %{undispatched: 0, pending: 0})
+    cutoffs = Keyword.get_lazy(opts, :cutoffs, &report_recovery_cutoffs/0)
+    page_size = Keyword.get(opts, :page_size, 50)
+
+    undispatched =
+      recovery_page(store, :undispatched, page_size, cursors.undispatched, cutoffs.undispatched)
+
+    pending = recovery_page(store, :pending, page_size, cursors.pending, cutoffs.pending)
+    reports = Enum.map(undispatched, &{&1, :undispatched}) ++ pending
+
+    results =
+      Enum.map(reports, fn {entry, status} ->
+        child_id = entry["conversation_id"]
+        run_id = entry["source_run"] || entry["run_id"]
+
+        result =
+          case status do
+            :undispatched ->
+              Collaboration.complete_delegation_report(child_id, run_id, entry["content"], [])
+
+            terminal_status ->
+              recover_report(child_id, run_id, terminal_status)
+          end
+
+        {child_id, run_id, result}
+      end)
+
+    next_cursors = %{
+      undispatched: recovery_cursor(undispatched, cursors.undispatched),
+      pending: recovery_cursor(pending, cursors.pending)
+    }
+
+    done = %{
+      undispatched: recovery_done?(undispatched, next_cursors.undispatched, cutoffs.undispatched),
+      pending: recovery_done?(pending, next_cursors.pending, cutoffs.pending)
+    }
+
+    {:ok,
+     %{
+       checked: length(reports),
+       results: results,
+       cursors: next_cursors,
+       cutoffs: cutoffs,
+       done?: done.undispatched and done.pending,
+       recheck_needed?: reports != []
+     }}
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp recovery_page(_store, _kind, _limit, _cursor, nil), do: []
+
+  defp recovery_page(store, :undispatched, limit, cursor, cutoff) do
+    store.undispatched_delegation_reports(limit, after_id: cursor, through_id: cutoff)
+  end
+
+  defp recovery_page(store, :pending, limit, cursor, cutoff) do
+    store.pending_delegation_reports(limit, after_id: cursor, through_id: cutoff)
+  end
+
+  defp recovery_cursor([], cursor), do: cursor
+
+  defp recovery_cursor(entries, _cursor) do
+    entry =
+      entries
+      |> List.last()
+      |> case do
+        {value, _status} -> value
+        value -> value
+      end
+
+    entry["recovery_cursor"]
+  end
+
+  defp recovery_done?(_entries, _cursor, nil), do: true
+  defp recovery_done?([], _cursor, _cutoff), do: true
+  defp recovery_done?(_entries, cursor, cutoff), do: cursor >= cutoff
+
   defp call(message) do
     GenServer.call(__MODULE__, message, :infinity)
   catch
@@ -137,7 +228,7 @@ defmodule Handbean.Agent.Delegation do
     end
 
     Phoenix.PubSub.subscribe(Handbean.PubSub, "runtime:runs")
-    {:ok, %{jobs: %{}, sessions: %{}, reports: %{}}}
+    {:ok, %{jobs: %{}, sessions: %{}}}
   end
 
   @impl true
@@ -204,7 +295,8 @@ defmodule Handbean.Agent.Delegation do
   def handle_call({:status, parent_id, :get, ref}, _from, state) do
     reply =
       with {:ok, session} <- Job.owned_session(state, parent_id, ref) do
-        {:ok, Report.public_session(session, state.jobs[session.id], report: true)}
+        public = Report.public_session(session, state.jobs[session.id], report: true)
+        {:ok, put_report_handoff(public, session)}
       end
 
     {:reply, reply, state}
@@ -213,7 +305,8 @@ defmodule Handbean.Agent.Delegation do
   def handle_call({:status, parent_id, :cancel, ref}, _from, state) do
     with {:ok, session} <- Job.owned_session(state, parent_id, ref),
          %{status: status} = job when status in [:running, :awaiting_approval] <-
-           state.jobs[session.id] do
+           state.jobs[session.id],
+         :ok <- suppress_for_cancel(session) do
       {:reply, {:ok, %{child_conversation_id: session.id, status: :cancelled}},
        Job.put(state, close(job, :cancelled))}
     else
@@ -353,7 +446,25 @@ defmodule Handbean.Agent.Delegation do
           }
 
           SessionData.persist_descriptor(session)
-          Job.put_session(state, session, @session_limit)
+          state = Job.put_session(state, session, @session_limit)
+
+          case state.jobs[id] do
+            %{mode: :background, status: :running, reply_to: reply_to} = job
+            when not is_nil(reply_to) ->
+              GenServer.reply(
+                reply_to,
+                {:ok, Report.background_ack(job), Report.public_details(job, :starting)}
+              )
+
+              Job.put(state, %{job | reply_to: nil})
+
+            nil ->
+              Report.suppress(session)
+              state
+
+            _job ->
+              state
+          end
       end
 
     {:noreply, state}
@@ -378,10 +489,16 @@ defmodule Handbean.Agent.Delegation do
         SessionData.persist_descriptor(session)
         state = Job.put_session(state, session, @session_limit)
 
-        state =
-          if forward?,
-            do: Report.queue(state, session, view.text, self(), @report_flush_ms),
-            else: state
+        cond do
+          forward? ->
+            Report.deliver(session, view.text)
+
+          session.report_expected and view.status not in [:parent_closed, :cancelled] ->
+            Report.suppress(session)
+
+          true ->
+            :ok
+        end
 
         {:noreply, state}
     end
@@ -389,6 +506,7 @@ defmodule Handbean.Agent.Delegation do
 
   def handle_info({:started, id, run_id, result}, state) do
     update_job(state, id, run_id, fn job ->
+      result = normalize_start_result(job, result)
       job = %{job | started?: true}
       reply_start(job, result)
 
@@ -406,8 +524,18 @@ defmodule Handbean.Agent.Delegation do
           maybe_finish(%{job | reply_to: nil})
 
         {:error, reason} ->
-          Report.startup_failure(job, reason)
-          close(%{job | reply_to: nil, error: reason}, :startup_failed)
+          durable_report? = durable_report_reserved?(job)
+          if durable_report?, do: Report.startup_failure(job, reason)
+
+          close(
+            %{
+              job
+              | reply_to: nil,
+                error: reason,
+                forward?: durable_report?
+            },
+            :startup_failed
+          )
       end
     end)
   end
@@ -512,12 +640,6 @@ defmodule Handbean.Agent.Delegation do
   def handle_info({:retry_cleanup, id, run_id}, state),
     do: update_job(state, id, run_id, &cleanup/1)
 
-  def handle_info({:flush_reports, parent_id}, state) do
-    {batch, reports} = Map.pop(state.reports, parent_id)
-    if batch, do: Report.deliver(parent_id, batch)
-    {:noreply, %{state | reports: reports}}
-  end
-
   def handle_info({:run_lifecycle, parent, :run_end, payload}, state) do
     status = payload[:status]
 
@@ -528,7 +650,7 @@ defmodule Handbean.Agent.Delegation do
         Enum.reduce(state.jobs, %{}, fn {id, job}, acc ->
           job =
             if job.parent_id == parent and closes_with_parent?(job, status),
-              do: close(job, :parent_closed),
+              do: close_with_parent(job, state.sessions[id], status),
               else: job
 
           if job, do: Map.put(acc, id, job), else: acc
@@ -546,6 +668,10 @@ defmodule Handbean.Agent.Delegation do
             ref in [job.parent_ref, job.caller_ref] ->
               close(job, :parent_closed)
 
+            ref == job.runner_ref and not job.started? and
+                job.status in [:running, :awaiting_approval] ->
+              %{job | runner: nil, runner_ref: nil, error: {:child_stopped, reason}}
+
             ref == job.runner_ref and job.status in [:running, :awaiting_approval] ->
               Report.child_stopped(job, state.sessions[id], reason)
               close(%{job | error: {:child_stopped, reason}}, :child_stopped)
@@ -555,9 +681,17 @@ defmodule Handbean.Agent.Delegation do
 
             ref == job.starter_ref and not job.started? ->
               error = {:startup_failed, :starter_down, reason}
-              Report.startup_failure(job, error)
+              durable_report? = durable_report_reserved?(job)
+              if durable_report?, do: Report.startup_failure(job, error)
               reply_start(job, {:error, "Subagent failed to start"})
-              job = %{job | started?: true, reply_to: nil, error: error}
+
+              job = %{
+                job
+                | started?: true,
+                  reply_to: nil,
+                  error: error,
+                  forward?: durable_report?
+              }
 
               if job.status == :running and is_nil(job.runner),
                 do: close(job, :startup_failed),
@@ -610,11 +744,7 @@ defmodule Handbean.Agent.Delegation do
       |> Job.put_session(%{session | run_id: job.run_id, runs: 1}, @session_limit)
       |> Job.put(job)
 
-    if mode == :background do
-      {:reply, {:ok, Report.background_ack(job), Report.public_details(job, :running)}, state}
-    else
-      {:noreply, state}
-    end
+    {:noreply, state}
   end
 
   defp start_initial_child(job, context, prompt, owner, input) do
@@ -637,6 +767,8 @@ defmodule Handbean.Agent.Delegation do
                title: "Subagent #{job.profile.name}"
              )
            end),
+         {:ok, _} <-
+           startup_step(:reserve_report, fn -> reserve_report(job, context) end),
          {:ok, child_opts} <-
            startup_step(:child_opts, fn ->
              Policy.child_opts(
@@ -654,6 +786,11 @@ defmodule Handbean.Agent.Delegation do
       end)
     end
   end
+
+  defp normalize_start_result(%{error: {:child_stopped, reason}}, {:ok, _ack}),
+    do: {:error, {:startup_failed, :runner_down, reason}}
+
+  defp normalize_start_result(_job, result), do: result
 
   defp startup_step(stage, fun) when is_atom(stage) and is_function(fun, 0) do
     case fun.() do
@@ -714,6 +851,16 @@ defmodule Handbean.Agent.Delegation do
   end
 
   defp start_follow_up_task(state, session, job, text, child_opts, owner) do
+    case reserve_report(job) do
+      {:ok, _receipt} ->
+        do_start_follow_up_task(state, session, job, text, child_opts, owner)
+
+      {:error, reason} ->
+        {:reply, {:error, "report handoff could not be reserved: #{inspect(reason)}"}, state}
+    end
+  end
+
+  defp do_start_follow_up_task(state, session, job, text, child_opts, owner) do
     {:ok, starter} =
       Task.Supervisor.start_child(Handbean.AgentRunTaskSupervisor, fn ->
         send(
@@ -729,10 +876,13 @@ defmodule Handbean.Agent.Delegation do
       | status: :running,
         run_id: job.run_id,
         runs: session.runs + 1,
+        report_expected: job.forward?,
         report: "",
         report_truncated?: false,
         error: nil
     }
+
+    SessionData.persist_descriptor(session)
 
     {:noreply,
      state
@@ -778,6 +928,13 @@ defmodule Handbean.Agent.Delegation do
 
   # ── Job lifecycle ──────────────────────────────────────────────────────
 
+  defp reserve_report(job), do: reserve_report(job, nil)
+
+  defp reserve_report(%{forward?: true} = job, access_context),
+    do: Collaboration.reserve_delegation_report(job.id, job.run_id, access_context)
+
+  defp reserve_report(_job, _access_context), do: {:ok, :not_required}
+
   defp update_job(state, id, run_id, fun) do
     case state.jobs[id] do
       %{run_id: ^run_id} = job ->
@@ -798,6 +955,21 @@ defmodule Handbean.Agent.Delegation do
 
   defp open?(job), do: now() < job.deadline_at
 
+  defp close_with_parent(job, session, status) do
+    case suppress_for_cancel(session) do
+      :ok ->
+        close(job, :parent_closed)
+
+      {:error, reason} ->
+        Logger.error(
+          "[Delegation] could not persist report suppression before parent #{status}: " <>
+            inspect(reason)
+        )
+
+        close(job, :parent_closed)
+    end
+  end
+
   defp closes_with_parent?(%{mode: :sync}, _status), do: true
   defp closes_with_parent?(_job, status), do: status in [:cancelled, "cancelled"]
 
@@ -813,18 +985,17 @@ defmodule Handbean.Agent.Delegation do
   defp cleanup(job), do: Job.cleanup(job, self())
 
   defp maybe_finish(%{cleaned?: true, started?: true} = job) do
-    status =
+    job =
       case ConversationStore.record_delegated_usage(job.parent_id, job.run_id, job.usage) do
-        :ok -> job.status
-        _ -> :usage_persistence_failed
+        :ok -> job
+        {:error, reason} -> %{job | error: {:usage_persistence_failed, reason}}
       end
 
-    job = %{job | status: status}
-    if job.from, do: GenServer.reply(job.from, Report.report(job, status))
+    if job.from, do: GenServer.reply(job.from, Report.report(job, job.status))
     # A cancelled parent has nothing to wake, and an explicit cancel already
     # returned its result to the caller.
     forward? =
-      job.mode == :background and job.forward? and status not in [:parent_closed, :cancelled]
+      job.mode == :background and job.forward? and job.status not in [:parent_closed, :cancelled]
 
     send(self(), {:finished, job.id, forward?, Report.finished(job)})
     publish_end(job)
@@ -841,7 +1012,28 @@ defmodule Handbean.Agent.Delegation do
 
   defp maybe_finish(job), do: job
 
+  defp durable_report_reserved?(job) do
+    match?({:ok, _status}, Collaboration.delegation_report_status(job.id, job.run_id))
+  end
+
   defp reply_start(%{reply_to: nil}, _result), do: :ok
+
+  defp reply_start(%{mode: :background} = job, {:error, reason}) do
+    case Collaboration.delegation_report_status(job.id, job.run_id) do
+      {:ok, _status} ->
+        GenServer.reply(
+          job.reply_to,
+          {:ok,
+           "Subagent startup did not complete, but its durable report responsibility was established; " <>
+             "the terminal report remains recoverable as a follow-up.\n" <>
+             Handbean.JSON.encode!(Report.public_details(job, :startup_failed)),
+           Report.public_details(job, :startup_failed)}
+        )
+
+      {:error, _reservation_not_persisted} ->
+        GenServer.reply(job.reply_to, {:error, reason})
+    end
+  end
 
   defp reply_start(job, {:ok, _}) do
     GenServer.reply(
@@ -857,6 +1049,55 @@ defmodule Handbean.Agent.Delegation do
   end
 
   defp publish(job, kind, payload), do: Session.broadcast_event(job.parent_id, kind, payload)
+
+  defp recover_report(child_id, run_id, status) do
+    if parent_cancelled?(child_id) do
+      Collaboration.suppress_delegation_report(child_id, run_id)
+    else
+      do_recover_report(child_id, run_id, status)
+    end
+  end
+
+  defp do_recover_report(child_id, run_id, nil) do
+    if child_active?(child_id, run_id) do
+      {:ok, :active}
+    else
+      do_recover_report(child_id, run_id, "startup_interrupted")
+    end
+  end
+
+  defp do_recover_report(child_id, run_id, status) do
+    with {:ok, text} <- Report.recovered_text(child_id, run_id, status) do
+      Collaboration.complete_delegation_report(child_id, run_id, text, [])
+    end
+  end
+
+  defp parent_cancelled?(child_id) do
+    with {:ok, child} <- ConversationStore.get_summary(child_id),
+         parent_id when is_binary(parent_id) <- ConversationStore.parent_conversation_id(child),
+         parent_run_id when is_binary(parent_run_id) <- child["parent_run_id"],
+         {:ok, status} <-
+           Handbean.ConversationTranscriptStore.ConversationStore.run_status(
+             parent_id,
+             parent_run_id
+           ) do
+      status == "cancelled"
+    else
+      _ -> false
+    end
+  end
+
+  defp suppress_for_cancel(%{report_expected: true} = session), do: Report.suppress(session)
+  defp suppress_for_cancel(_session), do: :ok
+
+  defp put_report_handoff(public, %{report_expected: true} = session) do
+    case Collaboration.delegation_report_status(session.id, session.run_id) do
+      {:ok, status} -> Map.put(public, :report_handoff, status)
+      {:error, _reason} -> public
+    end
+  end
+
+  defp put_report_handoff(public, _session), do: public
 
   defp worktree_available?(context) do
     Handbean.Host.shell?() and
