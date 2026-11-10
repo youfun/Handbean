@@ -100,6 +100,15 @@ defmodule Handbean.Agent.Config do
   @spec from_opts(keyword()) :: t()
   def from_opts(opts \\ []) do
     provider_config = Keyword.get(opts, :provider_config, %{})
+
+    advisor =
+      Handbean.Agent.Advisor.for_model(
+        Keyword.get(opts, :advisor),
+        Keyword.get(opts, :model, @default_model),
+        provider_config
+      )
+
+    opts = Keyword.put(opts, :advisor, advisor)
     builtin_memory_enabled = builtin_memory_enabled(opts)
     opts = Keyword.put(opts, :builtin_memory_enabled, builtin_memory_enabled)
 
@@ -180,6 +189,14 @@ defmodule Handbean.Agent.Config do
   def reconfigure_model(%__MODULE__{} = current, opts) when is_list(opts) do
     candidate = from_opts(opts)
 
+    advisor =
+      Handbean.Agent.Advisor.for_model(current.advisor, candidate.model, candidate.provider_config)
+
+    system_prompt =
+      current.system_prompt
+      |> reconfigure_advisor_prompt(current.advisor, advisor)
+      |> reconfigure_model_context(candidate.provider)
+
     %{
       current
       | provider: candidate.provider,
@@ -187,7 +204,8 @@ defmodule Handbean.Agent.Config do
         model: candidate.model,
         reasoning_level: candidate.reasoning_level,
         max_tokens: candidate.max_tokens,
-        system_prompt: reconfigure_model_context(current.system_prompt, candidate.provider)
+        advisor: advisor,
+        system_prompt: system_prompt
     }
   end
 
@@ -336,6 +354,7 @@ defmodule Handbean.Agent.Config do
 
     base
     |> maybe_append_artifact_guidance(opts)
+    |> maybe_append_message_guidance(opts)
     |> maybe_inject_conversation_context(opts)
     |> maybe_inject_advisor(opts)
     |> maybe_inject_workspace_contract(opts)
@@ -346,6 +365,38 @@ defmodule Handbean.Agent.Config do
     |> append_prompt_section(Handbean.Tool.Deferred.prompt_section(opts))
     |> maybe_append_model_context(provider)
     |> append_prompt_section(Handbean.Agent.HostEnvironment.describe())
+  end
+
+  defp maybe_append_message_guidance(prompt, opts) do
+    tools = Keyword.get(opts, :tools)
+    allowed = Keyword.get(opts, :allowed_tools)
+
+    if (is_nil(tools) or Handbean.Tool.Builtin.SendMessage in tools) and
+         (is_nil(allowed) or "send_message" in allowed) do
+      append_prompt_section(prompt, """
+
+      ## Messages while working
+
+      Before beginning work that requires tools or takes time, promptly acknowledge
+      the user's request with `send_message`, then continue the work in the same run.
+      Keep this first reply brief and specific; do not wait until all work is done.
+      Use it also for meaningful progress updates. Put the user-facing text in its
+      `message` argument. A successful result confirms it was saved in this chat;
+      do not repeat that message in ordinary assistant text. Sending does not end
+      the run, suspend execution, or wait for a user reply. Continue the work and
+      give your final answer normally when finished. This tool cannot contact
+      another conversation or an external recipient. Use `publish_media` for images.
+
+      The user can speak while you work. Treat an inserted message as part of the
+      ongoing conversation: respond promptly with `send_message`, preserve unfinished
+      work, and apply any changed requirements. A question or aside does not cancel
+      the task. For long commands use run-scoped background jobs, and inspect the same
+      job with `job_status`; do not relaunch it when a wait yields for a user message.
+      Finish or explicitly cancel outstanding jobs before giving your final answer.
+      """)
+    else
+      prompt
+    end
   end
 
   defp maybe_append_artifact_guidance(prompt, opts) do
@@ -460,13 +511,37 @@ defmodule Handbean.Agent.Config do
   end
 
   defp maybe_inject_advisor(system_prompt, opts) do
-    if Handbean.Agent.Advisor.tool_visible?(Keyword.get(opts, :advisor)) do
-      append_prompt_section(
-        system_prompt,
-        "\n\n## Advisor\n\nAn advisor tool is available. Call it only when a second judgment would help. Its answer is advice, not permission to act.\n"
-      )
+    append_prompt_section(system_prompt, advisor_prompt(Keyword.get(opts, :advisor)))
+  end
+
+  defp reconfigure_advisor_prompt(prompt, old_advisor, new_advisor) when is_binary(prompt) do
+    old_section = advisor_prompt(old_advisor)
+    new_section = advisor_prompt(new_advisor)
+
+    if old_section == "" do
+      append_prompt_section(prompt, new_section)
     else
-      system_prompt
+      String.replace(prompt, old_section, new_section, global: false)
+    end
+  end
+
+  defp reconfigure_advisor_prompt(prompt, _old_advisor, _new_advisor), do: prompt
+
+  defp advisor_prompt(%{reason: :same_model}) do
+    "\n\n<!-- handbean-advisor-guidance -->\n## Advisor\n\n" <>
+      "The configured advisor uses the same model as this run. Skip advisor consultation and " <>
+      "review, including via task or task_status, even if older project guidance asks for it; " <>
+      "check your own work instead. Do not claim an advisor reviewed or approved the work.\n" <>
+      "<!-- /handbean-advisor-guidance -->\n"
+  end
+
+  defp advisor_prompt(advisor) do
+    if Handbean.Agent.Advisor.tool_visible?(advisor) do
+      "\n\n<!-- handbean-advisor-guidance -->\n## Advisor\n\n" <>
+        "An advisor tool is available. Call it only when a second judgment would help. " <>
+        "Its answer is advice, not permission to act.\n<!-- /handbean-advisor-guidance -->\n"
+    else
+      ""
     end
   end
 

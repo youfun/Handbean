@@ -50,6 +50,90 @@ defmodule Handbean.JobsTest do
     %{context: context, runner: runner}
   end
 
+  test "steer releases status waiting without cancelling work, while follow-up stays queued", %{
+    runner: runner,
+    context: context
+  } do
+    queue =
+      start_supervised!({Handbean.Agent.CandidateQueue, session_id: context.conversation_id})
+
+    scoped =
+      Map.merge(context, %{
+        run_id: context.run_id <> "-steer",
+        candidate_queue: queue,
+        tool_timeout: 60_000
+      })
+
+    assert :ok = Jobs.open_run(scoped, runner)
+    on_exit(fn -> Jobs.close_run(scoped, :cancelled) end)
+    parent = self()
+
+    assert {:ok, job} =
+             Jobs.start_beam(
+               :script,
+               fn _sink ->
+                 send(parent, {:worker, self()})
+
+                 receive do
+                   :finish -> {:ok, "completed once"}
+                 end
+               end,
+               30_000,
+               20,
+               context
+             )
+
+    assert_receive {:worker, worker}
+
+    query = Task.async(fn -> Jobs.status(job.job_id, job.cursor, 20_000, scoped) end)
+    assert :ok = Handbean.Agent.CandidateQueue.enqueue(queue, "later", deliver_as: :follow_up)
+    ref = query.ref
+    refute_receive {^ref, _}, 50
+    assert :ok = Handbean.Agent.CandidateQueue.enqueue(queue, "now", deliver_as: :steer)
+    assert {:ok, %{state: :running, yielded_for: "user_message"}} = Task.await(query, 1_000)
+    assert Process.alive?(worker)
+
+    # A message that arrived before the next status call must also skip its wait.
+    assert {:ok, %{state: :running, yielded_for: "user_message"}} =
+             Jobs.status(job.job_id, job.cursor, 20_000, scoped)
+
+    assert [_] = Handbean.Agent.CandidateQueue.drain_steer(queue)
+    assert [_] = Handbean.Agent.CandidateQueue.drain_follow_up(queue)
+
+    assert :ok = Handbean.Agent.CandidateQueue.enqueue(queue, "pending before queue stalls")
+    assert {:ok, _} = Jobs.status(nil, 0, 0, scoped)
+    :ok = :sys.suspend(queue)
+
+    try do
+      query = Task.async(fn -> Jobs.status(job.job_id, job.cursor, 20_000, scoped) end)
+      assert {:ok, %{state: :running} = snapshot} = Task.await(query, 1_000)
+      refute Map.has_key?(snapshot, :yielded_for)
+      assert Process.alive?(worker)
+    after
+      :sys.resume(queue)
+    end
+
+    assert [_] = Handbean.Agent.CandidateQueue.drain_steer(queue)
+    send(worker, :finish)
+
+    assert {:ok, %{state: :completed, result: "completed once"}} =
+             Jobs.status(job.job_id, job.cursor, 5_000, scoped)
+  end
+
+  test "a dead candidate queue cannot crash the global job service", %{
+    runner: runner,
+    context: context
+  } do
+    queue = spawn(fn -> :ok end)
+    ref = Process.monitor(queue)
+    assert_receive {:DOWN, ^ref, :process, ^queue, _}
+    scoped = Map.merge(context, %{run_id: context.run_id <> "-dead", candidate_queue: queue})
+    server = Process.whereis(Server)
+    assert {:error, "Run message queue unavailable"} = Jobs.open_run(scoped, runner)
+    assert Process.alive?(server)
+    assert {:ok, %{jobs: _}} = Jobs.status(nil, 0, 0, context)
+  end
+
   test "wait budgets distinguish launch from status queries", %{context: context} do
     assert {:ok, 125} = Jobs.wait_budget(9_000, %{context | tool_timeout: 250})
     assert {:ok, 5_000} = Jobs.wait_budget(9_000, context)

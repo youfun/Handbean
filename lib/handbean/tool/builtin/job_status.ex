@@ -8,7 +8,9 @@ defmodule Handbean.Tool.Builtin.JobStatus do
   def description do
     "Query a Bash or BEAM job's state and bounded incremental output using its byte cursor. " <>
       "Pass the returned cursor to the next query. A query returns early when new decodable output " <>
-      "or a terminal state arrives; otherwise it waits up to wait_ms. Omit job_id to recover the " <>
+      "or a terminal state arrives; a new steering message also ends the wait without stopping " <>
+      "the job (yielded_for: user_message). Respond to the user, then continue the original work " <>
+      "unless they changed it. Otherwise it waits up to wait_ms. Omit job_id to recover the " <>
       "most recent 32 handles in this conversation/workspace. Wait is capped at 30s and half the " <>
       "tool timeout. Empty output does not establish a stall; use state, elapsed_ms, output_idle_ms, " <>
       "and remaining_ms together. Do not launch a Bash sleep command just to wait for another job. " <>

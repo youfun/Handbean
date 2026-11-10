@@ -45,11 +45,9 @@ defmodule Handbean.Tool.Builtin.Grep.Formatter do
           "No matches found"
 
         paths ->
-          paths
-          |> Enum.map(fn path ->
+          Enum.map_join(paths, "\n", fn path ->
             if absolute_paths?, do: Path.join(workspace, path), else: path
           end)
-          |> Enum.join("\n")
       end
 
     body <> indexing_suffix(inventory)

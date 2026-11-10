@@ -119,8 +119,9 @@ defmodule Handbean.Agent.Delegation do
   Reuses the same child conversation and worktree. Completed receipts are
   returned; unknown receipts must be reconciled and are not rerun.
   """
-  def resume_task(parent_id, child_ref) when is_binary(parent_id) and is_binary(child_ref) do
-    call({:resume_task, parent_id, child_ref})
+  def resume_task(parent_id, child_ref, opts \\ [])
+      when is_binary(parent_id) and is_binary(child_ref) and is_list(opts) do
+    call({:resume_task, parent_id, child_ref, opts})
   end
 
   @doc "Capture a stable upper bound for one restart report-recovery round."
@@ -216,6 +217,23 @@ defmodule Handbean.Agent.Delegation do
   catch
     :exit, _ -> {:error, "Delegation owner unavailable; completion cannot be confirmed"}
   end
+
+  defp validate_advisor_continuation(
+         %{profile: %{name: "advisor", source: :builtin}} = session,
+         opts
+       ) do
+    case Keyword.fetch(opts, :active_context) do
+      {:ok, context} ->
+        Policy.validate_advisor_continuation(session, context)
+
+      :error ->
+        if Keyword.get(opts, :source) == :delegation,
+          do: {:error, "Advisor continuation requires a trusted active Runner context"},
+          else: :ok
+    end
+  end
+
+  defp validate_advisor_continuation(_session, _opts), do: :ok
 
   # ── GenServer ──────────────────────────────────────────────────────────
 
@@ -317,7 +335,8 @@ defmodule Handbean.Agent.Delegation do
 
   def handle_call({:message, parent_id, ref, text, opts}, from, state) do
     with {:ok, session} <- Job.owned_session(state, parent_id, ref),
-         :ok <- Job.messageable(session) do
+         :ok <- Job.messageable(session),
+         :ok <- validate_advisor_continuation(session, opts) do
       case state.jobs[session.id] do
         %{status: :running} = job ->
           steer(state, job, session, text, opts, from)
@@ -379,9 +398,10 @@ defmodule Handbean.Agent.Delegation do
     {:reply, :ok, state}
   end
 
-  def handle_call({:resume_task, parent_id, ref}, from, state) do
+  def handle_call({:resume_task, parent_id, ref, opts}, from, state) do
     with {:ok, session} <- Job.owned_session(state, parent_id, ref),
          :ok <- Job.messageable(session),
+         :ok <- validate_advisor_continuation(session, opts),
          false <- Map.has_key?(state.jobs, session.id),
          false <- map_size(state.jobs) >= @global_limit do
       prompt = SessionData.resume_prompt(session)

@@ -136,6 +136,23 @@ defmodule Handbean.Agent.TranscriptPersistence.Entry do
     |> maybe_put_stream_phase(phase)
   end
 
+  def sent_message(conversation_id, payload, opts, turn_number) do
+    assistant(
+      conversation_id,
+      sent_message_id(payload.run_id, payload.tool_call_id),
+      payload.message,
+      "commentary",
+      opts,
+      turn_number
+    )
+    |> Map.merge(%{"status" => "completed", "tool_call_id" => payload.tool_call_id})
+  end
+
+  def sent_message_id(run_id, tool_call_id) do
+    digest = :crypto.hash(:sha256, [run_id, 0, tool_call_id]) |> Base.encode16(case: :lower)
+    "msg-sent-" <> digest
+  end
+
   def notice(conversation_id, id, text, opts, turn_number) do
     base(conversation_id, opts, turn_number)
     |> Map.merge(%{

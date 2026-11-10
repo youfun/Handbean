@@ -67,6 +67,12 @@ defmodule Handbean.Agent.CandidateQueue do
   def take_pending_or_seal(server), do: GenServer.call(server, :take_pending_or_seal)
   def take_next_or_seal(server), do: GenServer.call(server, :take_next_or_seal)
   def has_pending?(server), do: GenServer.call(server, :has_pending?)
+  def has_steer?(server, timeout \\ 5_000), do: GenServer.call(server, :has_steer?, timeout)
+
+  @doc "Subscribe the caller to accepted steering messages without consuming them."
+  def subscribe_steer(server, timeout \\ 5_000),
+    do: GenServer.call(server, :subscribe_steer, timeout)
+
   def get_messages(server, timeout \\ 5_000), do: GenServer.call(server, :get_messages, timeout)
 
   def delete_message(server, message_id),
@@ -97,7 +103,8 @@ defmodule Handbean.Agent.CandidateQueue do
        steer: :queue.new(),
        follow_up: :queue.new(),
        size: 0,
-       accepted_requests: %{}
+       accepted_requests: %{},
+       steer_subscribers: %{}
      }}
   end
 
@@ -198,6 +205,7 @@ defmodule Handbean.Agent.CandidateQueue do
                   )
             }
 
+            if deliver_as == :steer, do: notify_steer(state)
             {:reply, :ok, state}
 
           {:error, reason} ->
@@ -239,6 +247,15 @@ defmodule Handbean.Agent.CandidateQueue do
   def handle_call(:take_next_or_seal, _from, state) do
     {deliver_as, item, state} = take_next(state)
     {:reply, {:pending, deliver_as, item.message}, %{state | size: state.size - 1}}
+  end
+
+  def handle_call(:subscribe_steer, {pid, _tag}, state) do
+    subscribers = Map.put_new_lazy(state.steer_subscribers, pid, fn -> Process.monitor(pid) end)
+    {:reply, :ok, %{state | steer_subscribers: subscribers}}
+  end
+
+  def handle_call(:has_steer?, _from, state) do
+    {:reply, not :queue.is_empty(state.steer), state}
   end
 
   def handle_call(:has_pending?, _from, state) do
@@ -283,6 +300,7 @@ defmodule Handbean.Agent.CandidateQueue do
                   follow_up: :queue.from_list(remaining)
               }
 
+              notify_steer(new_state)
               {:reply, {:ok, %{deliver_as: :steer}}, new_state}
 
             {:error, reason} ->
@@ -329,7 +347,22 @@ defmodule Handbean.Agent.CandidateQueue do
     {:noreply, %{state | sealed?: true}}
   end
 
+  def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
+    subscribers =
+      if state.steer_subscribers[pid] == ref,
+        do: Map.delete(state.steer_subscribers, pid),
+        else: state.steer_subscribers
+
+    {:noreply, %{state | steer_subscribers: subscribers}}
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
+
+  defp notify_steer(state) do
+    Enum.each(state.steer_subscribers, fn {pid, _ref} ->
+      send(pid, {:candidate_steer_available, self()})
+    end)
+  end
 
   defp accepted_request(_state, request_id, _message_id) when request_id in [nil, ""], do: :new
 

@@ -15,6 +15,53 @@ defmodule Handbean.Agent.AdvisorTest do
   # - pass verdicts with unmet criteria, findings, or calibration blockers must be rejected
   # - questionable goals or human decisions must halt auto-repair and surface calibration questions
 
+  test "advisor availability follows the active provider and resolved model through switches" do
+    pin = %{
+      composite_id: "catalog/model-b",
+      provider_id: "catalog",
+      model_id: "model-b",
+      reasoning: "high",
+      source: :workspace,
+      available: true
+    }
+
+    original =
+      Config.from_opts(
+        model: "model-a",
+        provider_config: %{provider_key: "catalog"},
+        advisor: pin,
+        system_prompt: "base"
+      )
+
+    assert Advisor.tool_visible?(original.advisor)
+    assert original.system_prompt =~ "An advisor tool is available"
+
+    same =
+      Config.reconfigure_model(original,
+        model: "model-b",
+        provider_config: %{provider_key: "catalog"},
+        reasoning_level: "low"
+      )
+
+    assert same.advisor.available == false
+    assert same.advisor.reason == :same_model
+    assert same.advisor.composite_id == "catalog/model-b"
+    refute Advisor.tool_visible?(same.advisor)
+    assert same.system_prompt =~ "same model"
+    refute same.system_prompt =~ "An advisor tool is available"
+
+    restored =
+      Config.reconfigure_model(%{same | system_prompt: same.system_prompt <> "\nruntime-marker"},
+        model: "model-a",
+        provider_config: %{provider_key: "catalog"}
+      )
+
+    assert Advisor.tool_visible?(restored.advisor)
+    assert restored.system_prompt =~ "An advisor tool is available"
+    refute restored.system_prompt =~ "same model"
+    assert restored.system_prompt =~ "runtime-marker"
+  end
+
   test "consult and review use the same advisor budget" do
     for kind <- [:consult, :review] do
       profile = Profile.advisor(kind)

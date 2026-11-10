@@ -54,6 +54,15 @@ defmodule Handbean.Agent.Runner do
     call_runner(conversation_id, :status)
   end
 
+  @doc "Persist a current-run message before acknowledging publication to its tool."
+  def send_message(runner, conversation_id, run_id, tool_call_id, message) do
+    GenServer.call(
+      runner,
+      {:send_message, conversation_id, run_id, tool_call_id, message},
+      :infinity
+    )
+  end
+
   @doc "Nonblocking identity check for owners monitoring a run scope."
   def active?(conversation_id, run_id, pid) do
     case Registry.lookup(Handbean.AgentRunRegistry, conversation_id) do
@@ -196,7 +205,9 @@ defmodule Handbean.Agent.Runner do
     end)
 
     if job_context_present?(state) do
-      case Handbean.Jobs.open_run(job_context(state), self()) do
+      context = Map.put(job_context(state), :candidate_queue, state.queue_pid)
+
+      case Handbean.Jobs.open_run(context, self()) do
         :ok -> :ok
         {:error, reason} -> Logger.warning("[Runner] job scope unavailable: #{reason}")
       end
@@ -355,6 +366,32 @@ defmodule Handbean.Agent.Runner do
 
   def handle_call({:persist_compaction, event}, _from, state) when is_map(event) do
     {:reply, Events.compact(state.conversation_id, event, state.opts), state}
+  end
+
+  def handle_call(
+        {:send_message, conversation_id, run_id, tool_call_id, message},
+        _from,
+        %{status: :running, conversation_id: conversation_id} = state
+      )
+      when is_binary(run_id) and is_binary(tool_call_id) and is_binary(message) do
+    with :ok <- validate_run_identity(state, run_id) do
+      event = {:message_sent, %{message: message, tool_call_id: tool_call_id, run_id: run_id}}
+
+      case Stream.persist(state.stream, event, conversation_id, state.opts) do
+        {:ok, stream} -> {:reply, :ok, %{state | stream: stream}}
+        {:error, reason, stream} -> {:reply, {:error, reason}, %{state | stream: stream}}
+      end
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call(
+        {:send_message, _conversation_id, _run_id, _tool_call_id, _message},
+        _from,
+        state
+      ) do
+    {:reply, {:error, :run_not_active}, state}
   end
 
   def handle_call({:persist_event, event}, _from, state) when state.status == :running do

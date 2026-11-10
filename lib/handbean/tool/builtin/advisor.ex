@@ -50,10 +50,15 @@ defmodule Handbean.Tool.Builtin.Advisor do
       when is_binary(question) and byte_size(question) <= 8_000 do
     advisor = context.delegation_config.advisor
 
-    if Runtime.tool_visible?(advisor) do
-      consult(input, context, advisor)
-    else
-      {:error, "Advisor is not configured for this run"}
+    cond do
+      advisor[:reason] == :same_model ->
+        {:error, Handbean.Agent.Delegation.Policy.same_model_message()}
+
+      Runtime.tool_visible?(advisor) ->
+        consult(input, context, advisor)
+
+      true ->
+        {:error, "Advisor is not configured for this run"}
     end
   end
 

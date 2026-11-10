@@ -246,15 +246,10 @@ defmodule Handbean.ConversationStore.EntrySearch do
   end
 
   defp trigrams_for_term(term) when is_binary(term) do
-    codepoints = String.codepoints(term)
-
-    if length(codepoints) >= 3 do
-      codepoints
-      |> Enum.chunk_every(3, 1, :discard)
-      |> Enum.map(&Enum.join/1)
-    else
-      []
-    end
+    term
+    |> String.codepoints()
+    |> Enum.chunk_every(3, 1, :discard)
+    |> Enum.map(&Enum.join/1)
   end
 
   defp tokens_filter(query, terms) do

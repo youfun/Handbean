@@ -105,6 +105,63 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
     def stream(messages, tool_defs, config, _on_chunk), do: complete(messages, tool_defs, config)
   end
 
+  defmodule AdvisorSwitchProvider do
+    @behaviour Handbean.Agent.Provider
+
+    @impl true
+    def complete(_messages, defs, config) do
+      send(
+        config.notify,
+        {:advisor_switch_request, config.model, Enum.map(defs, & &1.name), config.system_prompt,
+         self()}
+      )
+
+      receive do
+        :advance ->
+          {:ok,
+           %{
+             stop_reason: :tool_use,
+             messages: [
+               Message.tool_use([
+                 %{
+                   type: "tool_use",
+                   id: Ecto.UUID.generate(),
+                   name: "read",
+                   input: %{"file_path" => "mix.exs", "limit" => 1}
+                 }
+               ])
+             ],
+             usage: %{input_tokens: 1, output_tokens: 1},
+             response_metadata: %{}
+           }}
+
+        :finish ->
+          {:ok,
+           %{
+             stop_reason: :end_turn,
+             messages: [Message.assistant("done")],
+             usage: %{input_tokens: 1, output_tokens: 1},
+             response_metadata: %{}
+           }}
+      end
+    end
+
+    @impl true
+    def stream(messages, defs, config, _on_chunk), do: complete(messages, defs, config)
+  end
+
+  defmodule CaptureSwitchFailure do
+    @behaviour Handbean.Agent.Middleware
+
+    @impl true
+    def call(:on_error, state) do
+      send(state.config.provider_config.notify, {:advisor_switch_failed, state.config})
+      state
+    end
+
+    def call(_hook, state), do: state
+  end
+
   defmodule InvalidSwitchProvider do
     @behaviour Handbean.Agent.Provider
 
@@ -181,6 +238,466 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
     assert switched.allowed_tools == ["read"]
     assert switched.system_prompt =~ "runtime-marker"
     assert switched.system_prompt =~ "startup-transform"
+  end
+
+  test "committed model switches update advisor tools and prompt, then restore them", %{sid: sid} do
+    home = System.fetch_env!("HOME")
+    File.write!(Path.join(home, "mix.exs"), "sample\n")
+
+    settings = %{
+      Handbean.Settings.ModelAISettings.defaults()
+      | advisor_mode: :custom,
+        advisor_model: "stepfun/step-router-v1",
+        advisor_reasoning: "high"
+    }
+
+    assert :ok = Handbean.Settings.ModelAIOverride.save({:workspace, home}, settings)
+    Handbean.Tool.Registry.register(Handbean.Tool.Builtin.Advisor)
+
+    run_opts = [
+      workspace_path: home,
+      working_directory: home,
+      model: "step-5-preview",
+      provider: AdvisorSwitchProvider,
+      provider_config: %{provider_key: "stepfun", notify: self()},
+      tools: [Handbean.Tool.Builtin.Read, Handbean.Tool.Builtin.Advisor],
+      allowed_tools: ["read", "advisor"],
+      middleware: [],
+      mcp: false,
+      source: :cli,
+      system_prompt: "runtime-marker",
+      max_turns: 4
+    ]
+
+    assert {:ok, %{run_pid: runner, run_id: run_id}} =
+             Coordinator.start_run(sid, "start", run_opts)
+
+    assert_receive {:advisor_switch_request, "step-5-preview", first_tools, first_prompt, task},
+                   2_000
+
+    assert "advisor" in first_tools
+    assert first_prompt =~ "An advisor tool is available"
+
+    switch = fn ref, model, revision ->
+      Runner.request_model_switch(sid, run_id, %{
+        model_ref: ref,
+        expected_revision: revision,
+        run_opts: [
+          model: model,
+          selected_model: ref,
+          provider: AdvisorSwitchProvider,
+          provider_config: %{provider_key: "stepfun", notify: self()}
+        ]
+      })
+    end
+
+    assert {:ok, %{status: :accepted}} = switch.("stepfun/step-router-v1", "step-router-v1", 0)
+    assert {:ok, %{active_model: %{model: "step-5-preview"}}} = Runner.status(sid)
+    send(task, :advance)
+
+    assert_receive {:advisor_switch_request, "step-router-v1", same_tools, same_prompt, ^task},
+                   2_000
+
+    refute "advisor" in same_tools
+    assert same_prompt =~ "same model"
+    refute same_prompt =~ "An advisor tool is available"
+
+    assert {:ok, %{status: :accepted}} = switch.("stepfun/step-5-preview", "step-5-preview", 1)
+    send(task, :advance)
+
+    assert_receive {:advisor_switch_request, "step-5-preview", restored_tools, restored_prompt,
+                    ^task},
+                   2_000
+
+    assert "advisor" in restored_tools
+    assert restored_prompt =~ "An advisor tool is available"
+    refute restored_prompt =~ "same model"
+    assert restored_prompt =~ "runtime-marker"
+    send(task, :finish)
+    assert_eventually(fn -> refute Process.alive?(runner) end)
+  end
+
+  test "initially identical advisor recovers and cancelled pending switches preserve availability",
+       %{sid: sid} do
+    home = System.fetch_env!("HOME")
+    File.write!(Path.join(home, "mix.exs"), "sample\n")
+
+    settings = %{
+      Handbean.Settings.ModelAISettings.defaults()
+      | advisor_mode: :custom,
+        advisor_model: "stepfun/step-router-v1"
+    }
+
+    assert :ok = Handbean.Settings.ModelAIOverride.save({:workspace, home}, settings)
+    Handbean.Tool.Registry.register(Handbean.Tool.Builtin.Advisor)
+
+    opts = [
+      workspace_path: home,
+      working_directory: home,
+      selected_model: "stepfun/step-router-v1",
+      model: "step-router-v1",
+      reasoning_level: "medium",
+      provider: AdvisorSwitchProvider,
+      provider_config: %{provider_key: "stepfun", notify: self()},
+      tools: [Handbean.Tool.Builtin.Read, Handbean.Tool.Builtin.Advisor],
+      allowed_tools: ["read", "advisor"],
+      middleware: [],
+      mcp: false,
+      source: :cli,
+      system_prompt: "runtime-marker",
+      max_turns: 5
+    ]
+
+    assert {:ok, %{run_pid: runner, run_id: run_id}} = Coordinator.start_run(sid, "start", opts)
+    assert_receive {:advisor_switch_request, "step-router-v1", tools, prompt, task}, 2_000
+    refute "advisor" in tools
+    assert prompt =~ "same model"
+
+    switch = fn model, revision ->
+      ref = "stepfun/" <> model
+
+      Runner.request_model_switch(sid, run_id, %{
+        model_ref: ref,
+        expected_revision: revision,
+        reasoning_level: "medium",
+        run_opts: [
+          selected_model: ref,
+          model: model,
+          provider: AdvisorSwitchProvider,
+          provider_config: %{provider_key: "stepfun", notify: self()}
+        ]
+      })
+    end
+
+    assert {:ok, %{status: :accepted}} = switch.("step-5-preview", 0)
+    assert {:ok, %{status: :cancelled}} = switch.("step-router-v1", 1)
+    send(task, :advance)
+
+    assert_receive {:advisor_switch_request, "step-router-v1", still_hidden, hidden_prompt,
+                    ^task},
+                   2_000
+
+    refute "advisor" in still_hidden
+    assert hidden_prompt =~ "same model"
+
+    assert {:ok, %{status: :accepted}} = switch.("step-5-preview", 2)
+    send(task, :advance)
+
+    assert_receive {:advisor_switch_request, "step-5-preview", restored, restored_prompt, ^task},
+                   2_000
+
+    assert "advisor" in restored
+    refute restored_prompt =~ "same model"
+
+    assert {:ok, %{status: :accepted}} = switch.("step-router-v1", 3)
+    assert {:ok, %{status: :cancelled}} = switch.("step-5-preview", 4)
+    send(task, :advance)
+
+    assert_receive {:advisor_switch_request, "step-5-preview", still_visible, visible_prompt,
+                    ^task},
+                   2_000
+
+    assert "advisor" in still_visible
+    assert visible_prompt =~ "An advisor tool is available"
+    refute visible_prompt =~ "same model"
+    send(task, :finish)
+    assert_eventually(fn -> refute Process.alive?(runner) end)
+  end
+
+  test "failed switch leaves the previous advisor configuration and prompt active", %{sid: sid} do
+    home = System.fetch_env!("HOME")
+    File.write!(Path.join(home, "mix.exs"), "sample\n")
+
+    settings = %{
+      Handbean.Settings.ModelAISettings.defaults()
+      | advisor_mode: :custom,
+        advisor_model: "stepfun/step-router-v1"
+    }
+
+    assert :ok = Handbean.Settings.ModelAIOverride.save({:workspace, home}, settings)
+    Handbean.Tool.Registry.register(Handbean.Tool.Builtin.Advisor)
+
+    opts = [
+      workspace_path: home,
+      working_directory: home,
+      selected_model: "stepfun/step-5-preview",
+      model: "step-5-preview",
+      provider: AdvisorSwitchProvider,
+      provider_config: %{provider_key: "stepfun", notify: self()},
+      tools: [Handbean.Tool.Builtin.Read, Handbean.Tool.Builtin.Advisor],
+      allowed_tools: ["read", "advisor"],
+      middleware: [CaptureSwitchFailure],
+      mcp: false,
+      source: :cli,
+      system_prompt: "runtime-marker",
+      max_turns: 3
+    ]
+
+    assert {:ok, %{run_pid: runner, run_id: run_id}} = Coordinator.start_run(sid, "start", opts)
+    assert_receive {:advisor_switch_request, "step-5-preview", tools, prompt, task}, 2_000
+    assert "advisor" in tools
+    assert prompt =~ "An advisor tool is available"
+
+    assert {:ok, %{status: :accepted}} =
+             Runner.request_model_switch(sid, run_id, %{
+               model_ref: "stepfun/step-router-v1",
+               expected_revision: 0,
+               run_opts: [
+                 selected_model: "stepfun/step-router-v1",
+                 model: "step-router-v1",
+                 provider: InvalidSwitchProvider,
+                 provider_config: %{provider_key: "stepfun"}
+               ]
+             })
+
+    monitor = Process.monitor(runner)
+    send(task, :advance)
+    assert_receive {:advisor_switch_failed, config}, 2_000
+    assert config.model == "step-5-preview"
+    assert Handbean.Agent.Advisor.tool_visible?(config.advisor)
+    assert "advisor" in Handbean.Agent.Tool.Executor.authorized_tools(config)
+    assert config.system_prompt =~ "An advisor tool is available"
+    refute config.system_prompt =~ "same model"
+    assert_receive {:DOWN, ^monitor, :process, ^runner, _}, 2_000
+  end
+
+  test "existing advisor follow-ups use its saved model and the committed parent model", %{
+    sid: sid
+  } do
+    home = System.fetch_env!("HOME")
+    File.write!(Path.join(home, "mix.exs"), "sample\n")
+
+    settings = %{
+      Handbean.Settings.ModelAISettings.defaults()
+      | advisor_mode: :custom,
+        advisor_model: "stepfun/step-router-v1"
+    }
+
+    assert :ok = Handbean.Settings.ModelAIOverride.save({:workspace, home}, settings)
+
+    previous = Application.get_env(:handbean, :test_provider)
+
+    Application.put_env(:handbean, :test_provider, %{
+      module: AdvisorSwitchProvider,
+      scenario: :advisor_test,
+      provider_config: %{
+        api_key: "test",
+        req_options: [plug: {Req.Test, __MODULE__}, retry: false]
+      }
+    })
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:handbean, :test_provider, previous),
+        else: Application.delete_env(:handbean, :test_provider)
+    end)
+
+    Req.Test.set_req_test_to_shared()
+    owner = self()
+
+    Req.Test.stub(__MODULE__, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(owner, {:advisor_provider_request, body})
+
+      Req.Test.json(conn, %{
+        id: "response",
+        object: "chat.completion",
+        choices: [
+          %{
+            index: 0,
+            message: %{role: "assistant", content: "Prior advisor report"},
+            finish_reason: "stop"
+          }
+        ],
+        usage: %{prompt_tokens: 1, completion_tokens: 1}
+      })
+    end)
+
+    run_opts = [
+      workspace_path: home,
+      working_directory: home,
+      workspace_id: "default",
+      model: "step-5-preview",
+      provider: AdvisorSwitchProvider,
+      provider_config: %{provider_key: "stepfun", notify: self()},
+      tools: [Handbean.Tool.Builtin.Read],
+      allowed_tools: ["read"],
+      middleware: [],
+      mcp: false,
+      source: :cli,
+      system_prompt: "parent",
+      max_turns: 4
+    ]
+
+    assert {:ok, %{run_pid: runner, run_id: run_id}} =
+             Coordinator.start_run(sid, "start", run_opts)
+
+    assert_receive {:advisor_switch_request, "step-5-preview", _, _, task}, 2_000
+    assert {:ok, pin} = Handbean.Agent.Advisor.validate_start(home, run_opts)
+    config = Config.from_opts(Keyword.put(run_opts, :advisor, pin))
+
+    context = %{
+      conversation_id: sid,
+      workspace_id: "default",
+      run_id: run_id,
+      runner_pid: runner,
+      tool_call_id: "consult",
+      working_directory: home,
+      tool_timeout: 60_000,
+      authorized_tools: ["read"],
+      delegation_config: config
+    }
+
+    consult =
+      Task.async(fn ->
+        Handbean.Tool.Builtin.Advisor.execute(%{"question" => "Review?"}, context)
+      end)
+
+    assert_receive {:advisor_provider_request, _}, 2_000
+    assert {:ok, _, _} = Task.await(consult, 5_000)
+
+    delegation =
+      Task.async(fn ->
+        Handbean.Tool.Builtin.Task.execute(
+          %{
+            "task" => "Review the proposed approach",
+            "criteria" => "Identify the highest-risk assumption",
+            "subagent_type" => "advisor",
+            "background" => false
+          },
+          context
+        )
+      end)
+
+    assert_receive {:advisor_provider_request, body}, 2_000
+    assert body =~ "Review the proposed approach"
+    assert body =~ "Identify the highest-risk assumption"
+    assert {:ok, _, %{child_conversation_id: child}} = Task.await(delegation, 5_000)
+
+    assert {:ok, _, _} =
+             Handbean.Tool.Builtin.TaskStatus.execute(
+               %{"action" => "get", "child_conversation_id" => child},
+               context
+             )
+
+    assert {:ok, %{status: :accepted}} =
+             Runner.request_model_switch(sid, run_id, %{
+               model_ref: "stepfun/step-router-v1",
+               expected_revision: 0,
+               run_opts: [
+                 model: "step-router-v1",
+                 selected_model: "stepfun/step-router-v1",
+                 provider: AdvisorSwitchProvider,
+                 provider_config: %{provider_key: "stepfun", notify: self()}
+               ]
+             })
+
+    send(task, :advance)
+    assert_receive {:advisor_switch_request, "step-router-v1", _, _, ^task}, 2_000
+
+    current =
+      Config.reconfigure_model(config,
+        model: "step-router-v1",
+        provider: AdvisorSwitchProvider,
+        provider_config: %{provider_key: "stepfun", notify: self()}
+      )
+
+    # A changed configured pin must not replace the old child's actual model.
+    current = %{
+      current
+      | advisor: %{
+          provider_id: "different",
+          model_id: "model",
+          composite_id: "different/model",
+          available: true
+        }
+    }
+
+    current_context = %{context | delegation_config: current}
+
+    for action <- ["message", "resume"] do
+      assert {:error, reason} =
+               Handbean.Tool.Builtin.TaskStatus.execute(
+                 %{
+                   "action" => action,
+                   "child_conversation_id" => child,
+                   "message" => "Review again"
+                 },
+                 current_context
+               )
+
+      assert reason =~ "same model"
+    end
+
+    refute_receive {:advisor_provider_request, _}, 100
+
+    assert {:ok, report, _} =
+             Handbean.Tool.Builtin.TaskStatus.execute(
+               %{"action" => "get", "child_conversation_id" => child},
+               current_context
+             )
+
+    assert report =~ "Prior advisor report"
+
+    assert {:error, _} =
+             Handbean.Tool.Builtin.TaskStatus.execute(
+               %{"action" => "message", "child_conversation_id" => child, "message" => "Review"},
+               %{current_context | run_id: "forged"}
+             )
+
+    assert {:ok, _} =
+             Handbean.Agent.Delegation.message(sid, child, "User follow-up", source: :web)
+
+    assert_receive {:advisor_provider_request, _}, 2_000
+
+    assert_eventually(fn ->
+      assert {:ok, %{status: status}} = Handbean.Agent.Delegation.status(sid, :get, child)
+      assert status in [:completed, "completed"]
+    end)
+
+    assert {:ok, %{status: :accepted}} =
+             Runner.request_model_switch(sid, run_id, %{
+               model_ref: "stepfun/step-5-preview",
+               expected_revision: 1,
+               run_opts: [
+                 model: "step-5-preview",
+                 selected_model: "stepfun/step-5-preview",
+                 provider: AdvisorSwitchProvider,
+                 provider_config: %{provider_key: "stepfun", notify: self()}
+               ]
+             })
+
+    send(task, :advance)
+    assert_receive {:advisor_switch_request, "step-5-preview", _, _, ^task}, 2_000
+
+    restored =
+      Config.reconfigure_model(current,
+        model: "step-5-preview",
+        provider: AdvisorSwitchProvider,
+        provider_config: %{provider_key: "stepfun", notify: self()}
+      )
+
+    assert {:ok, response, _} =
+             Handbean.Tool.Builtin.TaskStatus.execute(
+               %{
+                 "action" => "message",
+                 "child_conversation_id" => child,
+                 "message" => "Review the revision"
+               },
+               %{context | delegation_config: restored}
+             )
+
+    assert response =~ child
+    assert_receive {:advisor_provider_request, _}, 2_000
+
+    assert_eventually(fn ->
+      assert {:ok, %{status: status}} = Handbean.Agent.Delegation.status(sid, :get, child)
+      assert status in [:completed, "completed"]
+    end)
+
+    sync_runtime_observers!()
+    send(task, :finish)
+    assert_eventually(fn -> refute Process.alive?(runner) end)
   end
 
   test "run options read the durable model revision instead of stale caller reasoning", %{

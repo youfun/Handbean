@@ -3,6 +3,29 @@ defmodule Handbean.Agent.CandidateQueueTest do
 
   alias Handbean.Agent.{CandidateQueue, Message}
 
+  test "steering subscribers are notified only for accepted steer and promotion" do
+    queue = start_supervised!({CandidateQueue, session_id: "cq-notify", max_size: 2})
+    assert :ok = CandidateQueue.subscribe_steer(queue)
+
+    assert :ok =
+             CandidateQueue.enqueue(queue, "later", deliver_as: :follow_up, message_id: "later")
+
+    refute CandidateQueue.has_steer?(queue)
+    refute_received {:candidate_steer_available, ^queue}
+
+    assert {:ok, %{deliver_as: :steer}} = CandidateQueue.promote_message(queue, "later")
+    assert_received {:candidate_steer_available, ^queue}
+    assert CandidateQueue.has_steer?(queue)
+    assert [%Message{content: "later"}] = CandidateQueue.drain_steer(queue)
+    refute CandidateQueue.has_steer?(queue)
+
+    assert :ok = CandidateQueue.enqueue(queue, "now")
+    assert_received {:candidate_steer_available, ^queue}
+    assert :ok = CandidateQueue.seal(queue)
+    assert {:error, :sealed} = CandidateQueue.enqueue(queue, "rejected")
+    refute_received {:candidate_steer_available, ^queue}
+  end
+
   describe "enqueue/drain" do
     test "drains steer messages FIFO" do
       {:ok, queue} = CandidateQueue.start_link(session_id: "cq-steer", owner: self())

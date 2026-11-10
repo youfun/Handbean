@@ -62,6 +62,7 @@ defmodule Handbean.Permissions.ToolPolicy do
         "browser",
         "open_url",
         "publish_media",
+        "send_message",
         "list_artifacts",
         "read_artifact",
         "write_artifact",
@@ -205,6 +206,11 @@ defmodule Handbean.Permissions.ToolPolicy do
 
       Map.has_key?(policy.overrides, name) ->
         release(Map.fetch!(policy.overrides, name))
+
+      # Speaking in the current chat needs no new authority. Explicit policies
+      # above still apply; the tool cannot select a recipient or finish the run.
+      name == "send_message" and policy.default_mode != :deny ->
+        :auto
 
       mcp_mode = mcp_decision(policy, name) ->
         release(mcp_mode)

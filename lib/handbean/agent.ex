@@ -250,6 +250,7 @@ defmodule Handbean.Agent do
       Handbean.Tool.Builtin.Browser,
       Handbean.Tool.Builtin.OpenUrl,
       Handbean.Tool.Builtin.PublishMedia,
+      Handbean.Tool.Builtin.SendMessage,
       Handbean.Tool.Memory.MemAssociate,
       Handbean.Tool.Memory.MemForget,
       Handbean.Tool.Memory.MemLearn,

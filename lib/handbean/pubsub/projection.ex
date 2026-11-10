@@ -94,7 +94,10 @@ defmodule Handbean.PubSub.Projection do
       transcript_id: id,
       text_offset: offset,
       text: text,
-      run_id: payload["run_id"]
+      run_id: payload["run_id"],
+      status: payload["status"],
+      phase: payload["phase"],
+      tool_call_id: payload["tool_call_id"]
     })
   end
 
@@ -123,6 +126,17 @@ defmodule Handbean.PubSub.Projection do
               "status" => "streaming",
               "run_id" => payload[:run_id]
             }
+
+        entry =
+          if payload[:status] == "completed" do
+            Map.merge(entry, %{
+              "status" => "completed",
+              "phase" => payload[:phase],
+              "tool_call_id" => payload[:tool_call_id]
+            })
+          else
+            entry
+          end
 
         {:ok, Map.put(entry, "content", content <> suffix)}
     end

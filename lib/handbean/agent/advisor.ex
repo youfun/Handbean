@@ -64,8 +64,11 @@ defmodule Handbean.Agent.Advisor do
   """
   def validate_start(workspace_path, opts) when is_list(opts) do
     case resolve(workspace_path) do
-      {:ok, resolved} -> {:ok, Map.merge(resolved, %{available: true})}
-      _ -> {:ok, unavailable()}
+      {:ok, resolved} ->
+        {:ok, for_model(resolved, Keyword.get(opts, :model), Keyword.get(opts, :provider_config))}
+
+      _ ->
+        {:ok, unavailable()}
     end
   end
 
@@ -97,6 +100,43 @@ defmodule Handbean.Agent.Advisor do
   def review?(%{mode: mode}), do: mode in [:review, :plan_review]
   def review?(mode), do: mode in [:review, :plan_review]
 
+  @doc "Derive availability without losing the configured advisor target."
+  def for_model(%{provider_id: provider, model_id: model} = pin, parent_model, provider_config)
+      when is_binary(provider) and is_binary(model) do
+    same? = same_model?(%{provider_id: provider, model_id: model}, parent_model, provider_config)
+
+    pin
+    |> Map.put(:available, not same?)
+    |> Map.put(:reason, if(same?, do: :same_model, else: nil))
+  end
+
+  def for_model(pin, _parent_model, _provider_config), do: pin
+
+  @doc "Compare resolved catalog provider and model identifiers, independent of reasoning."
+  def same_model?(%{provider_id: provider, model_id: model}, parent_model, provider_config)
+      when is_binary(provider) and provider != "" and is_binary(model) and model != "" and
+             is_map(provider_config) do
+    provider == (provider_config[:provider_key] || provider_config["provider_key"]) and
+      model == parent_model
+  end
+
+  def same_model?(_, _, _), do: false
+
+  def same_resolved_model?(model, provider_config, parent_model, parent_provider_config)
+      when is_map(provider_config) do
+    same_model?(
+      %{
+        provider_id: provider_config[:provider_key] || provider_config["provider_key"],
+        model_id: model
+      },
+      parent_model,
+      parent_provider_config
+    )
+  end
+
+  def same_resolved_model?(_, _, _, _), do: false
+
+  def tool_visible?(%{available: false}), do: false
   def tool_visible?(%{composite_id: id}) when is_binary(id) and id != "", do: true
   def tool_visible?(_), do: false
 

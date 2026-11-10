@@ -188,27 +188,29 @@ defmodule Handbean.Agent.DelegationTest do
     assert {:error, _} = Policy.budget(3_999)
   end
 
-  test "manual advisor tasks use task and criteria as the child prompt", %{context: context} do
-    task =
-      Task.async(fn ->
-        Handbean.Tool.Builtin.Task.execute(
-          %{
-            "task" => "Review the proposed approach",
-            "criteria" => "Identify the highest-risk assumption",
-            "subagent_type" => "advisor",
-            "background" => false
-          },
-          context
-        )
-      end)
+  test "manual advisor tasks retain task and criteria in the child prompt" do
+    input = %{
+      "task" => "Review the proposed approach",
+      "criteria" => "Identify the highest-risk assumption"
+    }
 
-    assert_receive {:provider, :child, child, messages, _, _}, 2_000
-    prompt = Enum.map_join(messages, "\n", &Message.text/1)
+    prompt = Handbean.Agent.Delegation.SessionData.child_prompt(Profile.advisor(:consult), input)
     assert prompt =~ "Review the proposed approach"
     assert prompt =~ "Identify the highest-risk assumption"
+  end
 
-    send(child, :finish)
-    assert {:ok, _, _} = Task.await(task, 5_000)
+  test "advisor without a configured model cannot inherit the parent model", %{context: context} do
+    input = %{
+      "task" => "Review the proposed approach",
+      "criteria" => "Identify the highest-risk assumption",
+      "subagent_type" => "advisor",
+      "background" => false
+    }
+
+    assert {:error, reason} = Handbean.Tool.Builtin.Task.execute(input, context)
+    assert reason =~ "same model"
+    assert {:ok, []} = Delegation.status(context.conversation_id, :list)
+    refute_receive {:provider, :child, _, _, _, _}
   end
 
   test "independent context, raw usage once, no visible child or notification", %{
@@ -901,6 +903,119 @@ defmodule Handbean.Agent.DelegationTest do
 
     assert opts[:reasoning_level] == "high"
     assert opts[:provider_config].reasoning == %{effort: "high"}
+
+    configured = %{
+      Handbean.Settings.ModelAISettings.defaults()
+      | advisor_mode: :custom,
+        advisor_model: "mg/cursor/gemini-4-argon",
+        advisor_reasoning: "high"
+    }
+
+    assert :ok =
+             Handbean.Settings.ModelAIOverride.save(
+               {:workspace, context.working_directory},
+               configured
+             )
+
+    assert {:ok, pin} =
+             Handbean.Agent.Advisor.validate_start(context.working_directory,
+               model: "cursor/gemini-4-argon",
+               provider_config: %{provider_key: "mg"},
+               reasoning_level: "low"
+             )
+
+    assert %{available: false, reason: :same_model, composite_id: "mg/cursor/gemini-4-argon"} =
+             pin
+
+    same_config = %{
+      context.delegation_config
+      | model: "cursor/gemini-4-argon",
+        provider_config: %{provider_key: "mg"},
+        advisor: pin
+    }
+
+    same_context = %{context | delegation_config: same_config}
+
+    input = %{
+      "task" => "Review",
+      "criteria" => "Find issues",
+      "subagent_type" => "advisor",
+      "background" => false
+    }
+
+    assert {:error, reason} = Handbean.Tool.Builtin.Task.execute(input, same_context)
+    assert reason =~ "same model"
+
+    assert {:error, reason} =
+             Handbean.Tool.Builtin.Task.execute(
+               Map.merge(input, %{
+                 "model" => "mg/cursor/gemini-4-argon",
+                 "reasoning_level" => "low"
+               }),
+               same_context
+             )
+
+    assert reason =~ "same model"
+    no_pin_context = %{same_context | delegation_config: %{same_config | advisor: nil}}
+
+    for selection <- [
+          %{"reasoning_level" => "low"},
+          %{"model" => "mg/cursor/gemini-4-argon", "reasoning_level" => "low"}
+        ] do
+      assert {:error, reason} =
+               Handbean.Tool.Builtin.Task.execute(Map.merge(input, selection), no_pin_context)
+
+      assert reason =~ "same model"
+    end
+
+    assert {:error, reason} =
+             Handbean.Tool.Builtin.Advisor.execute(%{"question" => "Review?"}, same_context)
+
+    assert reason =~ "same model"
+
+    Handbean.Tool.Registry.register(Handbean.Tool.Builtin.Advisor)
+
+    review_config = %{
+      same_config
+      | advisor: Map.put(pin, :mode, :review),
+        runner_pid: context.runner_pid,
+        run_id: context.run_id,
+        allowed_tools: ["advisor"],
+        context: %{conversation_id: context.conversation_id}
+    }
+
+    state = State.init(review_config, "complete the work")
+    refute "advisor" in Executor.authorized_tools(review_config)
+
+    assert {:ok, _, [block]} =
+             Executor.execute_all_with_details(
+               [%{id: "old-schema", name: "advisor", input: %{"question" => "Review?"}}],
+               state
+             )
+
+    assert block.is_error
+
+    assert {:blocked, %{verdict: :blocked}, blocked_reason} =
+             Handbean.Agent.Advisor.review(
+               state,
+               [conversation_id: context.conversation_id],
+               "request",
+               "digest"
+             )
+
+    assert blocked_reason =~ "same model"
+    assert {:ok, []} = Delegation.status(context.conversation_id, :list)
+    refute_receive {:provider, :child, _, _, _, _}
+
+    other_provider = %{same_config | provider_config: %{provider_key: "other"}}
+
+    assert {:ok, _, _} =
+             Policy.validate(
+               %{context | delegation_config: other_provider},
+               Profile.advisor(:consult),
+               :sync,
+               input
+             )
   end
 
   test "task model override beats settings default", %{context: context} do

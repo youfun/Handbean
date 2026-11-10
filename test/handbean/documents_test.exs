@@ -97,6 +97,66 @@ defmodule Handbean.DocumentsTest do
     assert result.text =~ "[Slide 2] Opening 中文"
   end
 
+  test "normalizes Office root relationships without changing path order" do
+    bytes = DocumentFixtures.docx("<w:p><w:r><w:t>normalized target</w:t></w:r></w:p>")
+    deep_path = Enum.map_join(1..256, "/", &"segment#{&1}")
+
+    for target <- [
+          "word/document.xml",
+          "/word/document.xml",
+          "./word//./document.xml",
+          "temporary/../word/document.xml",
+          deep_path <> String.duplicate("/..", 256) <> "/word/document.xml"
+        ] do
+      normalized =
+        DocumentFixtures.rewrite_zip(bytes, fn
+          "_rels/.rels" = name, _ ->
+            {name, DocumentFixtures.relationships([{"main", "officeDocument", target}])}
+
+          name, content ->
+            {name, content}
+        end)
+
+      assert {:ok, document} = Documents.extract(normalized, :docx)
+      assert document.text == "[Paragraph 1] normalized target"
+    end
+  end
+
+  test "resolves Office targets relative to a multilevel source and rejects root escapes" do
+    for {target, expected} <- [
+          {"slides/one.xml", :ok},
+          {"./slides//one.xml", :ok},
+          {"../nested/slides/one.xml", :ok},
+          {"../../ppt/nested/slides/one.xml", :ok},
+          {"/ppt/nested/slides/one.xml", :ok},
+          {"../../../ppt/nested/slides/one.xml", :escape},
+          {"/../ppt/nested/slides/one.xml", :escape}
+        ] do
+      bytes =
+        DocumentFixtures.zip([
+          {"_rels/.rels",
+           DocumentFixtures.relationships([
+             {"main", "officeDocument", "ppt/nested/presentation.xml"}
+           ])},
+          {"ppt/nested/presentation.xml",
+           ~s(<presentation xmlns:r="urn:r"><sldId r:id="one"/></presentation>)},
+          {"ppt/nested/_rels/presentation.xml.rels",
+           DocumentFixtures.relationships([{"one", "slide", target}])},
+          {"ppt/nested/slides/one.xml", "<slide><p><t>nested slide</t></p></slide>"}
+        ])
+
+      case expected do
+        :ok ->
+          assert {:ok, document} = Documents.extract(bytes, :pptx)
+          assert document.text == "[Slide 1] nested slide"
+
+        :escape ->
+          assert {:error, "Office relationship escapes the package"} =
+                   Documents.extract(bytes, :pptx)
+      end
+    end
+  end
+
   test "Office extraction ignores malformed unrelated XML members" do
     bytes =
       DocumentFixtures.docx(

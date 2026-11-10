@@ -175,7 +175,7 @@ defmodule Handbean.Agent.Provider.Cursor.HistoryEncoder do
 
   defp chunk_turn_message(%Message{role: :assistant} = msg, {acc, user, steps})
        when not is_nil(user) do
-    {acc, user, Enum.reverse(assistant_steps(msg)) ++ steps}
+    {acc, user, Enum.reverse(assistant_steps(msg), steps)}
   end
 
   defp chunk_turn_message(%Message{role: :tool_result, content: content}, {acc, user, steps})

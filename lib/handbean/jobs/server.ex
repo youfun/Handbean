@@ -2,6 +2,7 @@ defmodule Handbean.Jobs.Server do
   @moduledoc "Application-level job admission, bounded results and backend lifecycle tracking."
   use GenServer
 
+  alias Handbean.Agent.CandidateQueue
   alias Handbean.Jobs.{Beam, Buffer, Cleaner}
   alias Handbean.Platform.{ProcessManager, ProcessRunner}
   alias Handbean.WorkspaceChangeCapture
@@ -30,19 +31,25 @@ defmodule Handbean.Jobs.Server do
   end
 
   @impl true
-  def handle_call({:open, _owner, _runner}, _from, %{cleaner_alive?: false} = state) do
+  def handle_call({:open, _owner, _runner, _queue}, _from, %{cleaner_alive?: false} = state) do
     {:reply, {:error, "Cleanup ledger failed; job admission disabled until service restart"},
      state}
   end
 
-  def handle_call({:open, owner, runner}, _from, state) do
+  def handle_call({:open, owner, runner, queue}, _from, state) do
     case state.scopes[owner] do
       %{runner: ^runner, open?: true} ->
         {:reply, :ok, state}
 
       nil when map_size(state.scopes) < 128 ->
-        scope = %{runner: runner, monitor: Process.monitor(runner), open?: true}
-        {:reply, :ok, put_in(state.scopes[owner], scope)}
+        case subscribe_steer(queue) do
+          :ok ->
+            scope = %{runner: runner, monitor: Process.monitor(runner), open?: true, queue: queue}
+            {:reply, :ok, put_in(state.scopes[owner], scope)}
+
+          {:error, _reason} = error ->
+            {:reply, error, state}
+        end
 
       _ ->
         {:reply, {:error, "Run scope closed or capacity exhausted"}, state}
@@ -65,7 +72,7 @@ defmodule Handbean.Jobs.Server do
 
     cond do
       duplicate != nil ->
-        reply_or_wait(state, duplicate, 0, deadline, from, :terminal)
+        reply_or_wait(state, duplicate, 0, deadline, from, :terminal, owner)
 
       not match?(%{open?: true}, state.scopes[owner]) ->
         {:reply, {:error, "Run scope is not open"}, state}
@@ -122,7 +129,7 @@ defmodule Handbean.Jobs.Server do
 
   def handle_call({:status, owner, id, cursor, deadline}, from, state) do
     case authorized_job(state, owner, id) do
-      {:ok, job} -> reply_or_wait(state, job, cursor, deadline, from, :activity)
+      {:ok, job} -> reply_or_wait(state, job, cursor, deadline, from, :activity, owner)
       error -> {:reply, error, state}
     end
   end
@@ -151,6 +158,23 @@ defmodule Handbean.Jobs.Server do
   end
 
   @impl true
+  def handle_info({:candidate_steer_available, queue}, state) do
+    owners = for {owner, %{queue: ^queue, open?: true}} <- state.scopes, do: owner
+
+    {ready, pending} =
+      Enum.split_with(state.waiters, fn {_ref, {_from, _id, _cursor, _mode, _timer, owner}} ->
+        owner in owners
+      end)
+
+    Enum.each(ready, fn {_ref, {from, id, cursor, _mode, timer, _owner}} ->
+      Process.cancel_timer(timer)
+      result = Map.put(snapshot(state.jobs[id], cursor), :yielded_for, "user_message")
+      GenServer.reply(from, {:ok, result})
+    end)
+
+    {:noreply, %{state | waiters: Map.new(pending)}}
+  end
+
   def handle_info({:beam_finished, id, result}, state) do
     case state.jobs[id] do
       %{beam: _} = job ->
@@ -391,7 +415,7 @@ defmodule Handbean.Jobs.Server do
       {nil, _} ->
         {:noreply, state}
 
-      {{from, id, cursor, _mode, _timer}, waiters} ->
+      {{from, id, cursor, _mode, _timer, _owner}, waiters} ->
         GenServer.reply(from, {:ok, snapshot(state.jobs[id], cursor)})
         {:noreply, %{state | waiters: waiters}}
     end
@@ -460,7 +484,7 @@ defmodule Handbean.Jobs.Server do
 
         if now() < deadline and Process.alive?(state.scopes[owner].runner) do
           GenServer.cast(pid, :go)
-          reply_or_wait(state, job, 0, deadline, from, :terminal)
+          reply_or_wait(state, job, 0, deadline, from, :terminal, owner)
         else
           state = cancel_job(state, job, :cancelled)
           {:reply, {:ok, snapshot(state.jobs[id], 0)}, state}
@@ -530,7 +554,7 @@ defmodule Handbean.Jobs.Server do
 
             if now() < deadline and Process.alive?(state.scopes[owner].runner) do
               Port.command(port, "go\n")
-              reply_or_wait(state, job, 0, deadline, from, :terminal)
+              reply_or_wait(state, job, 0, deadline, from, :terminal, owner)
             else
               state = cancel_job(state, job, :cancelled)
               {:reply, {:ok, snapshot(state.jobs[id], 0)}, state}
@@ -547,12 +571,16 @@ defmodule Handbean.Jobs.Server do
     end
   end
 
-  defp reply_or_wait(state, job, cursor, deadline, from, mode)
+  defp reply_or_wait(state, job, cursor, deadline, from, mode, owner)
        when mode in [:terminal, :activity] do
-    remaining = deadline - now()
     result = snapshot(job, cursor)
+    steering = steering_status(state.scopes[owner], deadline)
+    remaining = deadline - now()
 
-    if remaining <= 1 or
+    result =
+      if steering == :pending, do: Map.put(result, :yielded_for, "user_message"), else: result
+
+    if steering != :clear or remaining <= 1 or
          (job.state in @terminal and not job.changes_pending) or
          map_size(state.waiters) >= 128 or
          (mode == :activity and job.state == :running and result.cursor != cursor) do
@@ -561,15 +589,33 @@ defmodule Handbean.Jobs.Server do
       ref = make_ref()
       # Leave a small reply margin inside the caller's absolute deadline.
       timer = Process.send_after(self(), {:wait_done, ref}, max(remaining - 10, 0))
-      waiter = {from, job.id, cursor, mode, timer}
+      waiter = {from, job.id, cursor, mode, timer, owner}
       {:noreply, put_in(state.waiters[ref], waiter)}
     end
   end
 
+  defp subscribe_steer(queue) when is_pid(queue) do
+    CandidateQueue.subscribe_steer(queue, 50)
+  catch
+    :exit, _reason -> {:error, "Run message queue unavailable"}
+  end
+
+  defp subscribe_steer(_queue), do: :ok
+
+  defp steering_status(%{queue: queue, open?: true}, deadline) when is_pid(queue) do
+    if CandidateQueue.has_steer?(queue, min(50, max(deadline - now(), 0))),
+      do: :pending,
+      else: :clear
+  catch
+    :exit, _reason -> :unknown
+  end
+
+  defp steering_status(_scope, _deadline), do: :clear
+
   defp notify_output_waiters(state, id) do
     {ready, pending} =
       Enum.split_with(state.waiters, fn
-        {_ref, {_from, ^id, cursor, :activity, _timer}} ->
+        {_ref, {_from, ^id, cursor, :activity, _timer, _owner}} ->
           state.jobs[id].state == :running and output_available?(state.jobs[id], cursor)
 
         _ ->
@@ -581,7 +627,7 @@ defmodule Handbean.Jobs.Server do
 
   defp notify_terminal_waiters(state, id) do
     {ready, pending} =
-      Enum.split_with(state.waiters, fn {_ref, {_from, job_id, _cursor, _mode, _timer}} ->
+      Enum.split_with(state.waiters, fn {_ref, {_from, job_id, _cursor, _mode, _timer, _owner}} ->
         job_id == id
       end)
 
@@ -589,7 +635,7 @@ defmodule Handbean.Jobs.Server do
   end
 
   defp reply_waiters(state, waiters, id) do
-    Enum.each(waiters, fn {_ref, {from, _job_id, cursor, _mode, timer}} ->
+    Enum.each(waiters, fn {_ref, {from, _job_id, cursor, _mode, timer, _owner}} ->
       Process.cancel_timer(timer)
       GenServer.reply(from, {:ok, snapshot(state.jobs[id], cursor)})
     end)

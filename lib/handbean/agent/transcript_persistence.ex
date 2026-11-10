@@ -116,6 +116,37 @@ defmodule Handbean.Agent.TranscriptPersistence do
     end
   end
 
+  def handle_event(conversation_id, {:message_sent, payload}, opts)
+      when is_binary(conversation_id) do
+    entry =
+      Entry.sent_message(
+        conversation_id,
+        payload,
+        opts,
+        Process.get(StateKey.turn(conversation_id))
+      )
+
+    case sent_message_status(conversation_id, entry, opts) do
+      :new ->
+        flush!(conversation_id, opts)
+
+        with :ok <- finalize_assistant(conversation_id, "commentary", opts) do
+          Process.put(StateKey.assistant(conversation_id), nil)
+
+          case Handbean.ConversationTranscriptStore.append(conversation_id, entry, opts) do
+            {:ok, saved} -> deliver(saved, opts)
+            {:error, _reason} = error -> error
+          end
+        end
+
+      :same ->
+        :ok
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
   def handle_event(conversation_id, {:message_delta, %{chunk: chunk} = payload}, opts)
       when is_binary(conversation_id) and is_binary(chunk) and chunk != "" do
     Process.delete({__MODULE__, :text_patch, conversation_id})
@@ -315,6 +346,20 @@ defmodule Handbean.Agent.TranscriptPersistence do
     {:message_delta, Map.merge(payload, patch)}
   end
 
+  def project_event(_conversation_id, {:message_sent, payload}) do
+    {:message_delta,
+     %{
+       transcript_id: Entry.sent_message_id(payload.run_id, payload.tool_call_id),
+       text_offset: 0,
+       text: payload.message,
+       chunk: payload.message,
+       run_id: payload.run_id,
+       status: "completed",
+       phase: "commentary",
+       tool_call_id: payload.tool_call_id
+     }}
+  end
+
   def project_event(_conversation_id, event), do: event
 
   @doc false
@@ -352,6 +397,34 @@ defmodule Handbean.Agent.TranscriptPersistence do
           cancel_running_tools_with_store(conversation_id, run_id, opts)
         end
     end
+  end
+
+  defp sent_message_status(conversation_id, entry, opts) do
+    page_opts = Keyword.merge(opts, around: entry["id"], before_limit: 0, after_limit: 0)
+
+    case Handbean.ConversationTranscriptStore.page(conversation_id, page_opts) do
+      {:ok, %{entries: [saved]}} ->
+        compare_sent_message(saved, entry)
+
+      {:error, :entry_unavailable} ->
+        :new
+
+      {:error, :pagination_not_supported} ->
+        with {:ok, entries} <- Handbean.ConversationTranscriptStore.list(conversation_id, opts) do
+          compare_sent_message(Enum.find(entries, &(&1["id"] == entry["id"])), entry)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp compare_sent_message(nil, _entry), do: :new
+
+  defp compare_sent_message(saved, entry) do
+    if saved["content"] == entry["content"] and saved["tool_call_id"] == entry["tool_call_id"],
+      do: :same,
+      else: {:error, :message_conflict}
   end
 
   defp append_or_update(conversation_id, %{"id" => id} = entry, opts) do

@@ -97,7 +97,7 @@ defmodule Handbean.MixProject do
       {:reach, "~> 2.6", only: [:dev, :test], runtime: false},
 
       # 代码质量分析
-      {:credence, "~> 0.1", only: [:dev, :test], runtime: false},
+      {:credence, "~> 0.8.1", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4.1", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
 

@@ -274,18 +274,18 @@ defmodule Handbean.Documents.Office do
           else:
             source |> Path.dirname() |> String.split("/", trim: true) |> Enum.reject(&(&1 == "."))
 
-      normalize_target(base, String.split(path, "/", trim: true))
+      normalize_target(Enum.reverse(base), String.split(path, "/", trim: true))
     else
       _ -> {:error, "Invalid Office relationship target"}
     end
   end
 
   defp target(_, _), do: {:error, "Invalid Office relationship target"}
-  defp normalize_target(parts, []), do: {:ok, Enum.join(parts, "/")}
-  defp normalize_target(parts, ["." | rest]), do: normalize_target(parts, rest)
+  defp normalize_target(reversed, []), do: {:ok, reversed |> Enum.reverse() |> Enum.join("/")}
+  defp normalize_target(reversed, ["." | rest]), do: normalize_target(reversed, rest)
   defp normalize_target([], [".." | _]), do: {:error, "Office relationship escapes the package"}
-  defp normalize_target(parts, [".." | rest]), do: normalize_target(Enum.drop(parts, -1), rest)
-  defp normalize_target(parts, [part | rest]), do: normalize_target(parts ++ [part], rest)
+  defp normalize_target([_ | reversed], [".." | rest]), do: normalize_target(reversed, rest)
+  defp normalize_target(reversed, [part | rest]), do: normalize_target([part | reversed], rest)
 
   defp label_lines(text, label, remaining) do
     text = if text == "", do: "No extractable text", else: text

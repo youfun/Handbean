@@ -8,7 +8,7 @@ defmodule Handbean.Agent.Delegation.Policy do
   """
 
   alias Handbean.Agent.Subagent.Profile
-  alias Handbean.Agent.{Config, ModelConfig, Reasoning}
+  alias Handbean.Agent.{Advisor, Config, ModelConfig, Reasoning}
   alias Handbean.Settings
 
   @delegation_tools Profile.delegation_tools()
@@ -52,6 +52,7 @@ defmodule Handbean.Agent.Delegation.Policy do
     with :ok <- reject_recursion(context),
          :ok <- reject_budget(context),
          true <- live_parent?(context) || {:error, "Parent run is no longer active"},
+         :ok <- resolve_model(context, Profile.advisor(kind), %{}),
          {:ok, budget} <- budget(:advisor, kind) do
       {:ok, budget, Profile.advisor(kind)}
     end
@@ -64,6 +65,47 @@ defmodule Handbean.Agent.Delegation.Policy do
   end
 
   def live_parent?(_), do: false
+
+  @doc "Check an owned advisor session against the committed model of the invoking run."
+  def validate_advisor_continuation(
+        session,
+        %{conversation_id: parent_id, delegation_config: %Config{} = config} = context
+      )
+      when parent_id == session.parent_id do
+    with true <- live_parent?(context) || {:error, "Parent run is no longer active"},
+         {:ok, %{run_id: run_id, active_model: active}} <- Handbean.Agent.Runner.status(parent_id),
+         true <- run_id == context.run_id || {:error, "Parent run is no longer active"},
+         true <-
+           active_config?(active, config) ||
+             {:error, "Active parent model could not be confirmed"} do
+      child_opts = session.child_opts
+
+      if Advisor.same_resolved_model?(
+           child_opts[:model],
+           child_opts[:provider_config],
+           config.model,
+           config.provider_config
+         ) do
+        {:error, same_model_message()}
+      else
+        :ok
+      end
+    else
+      {:error, _} = error -> error
+      _ -> {:error, "Active parent model could not be confirmed"}
+    end
+  end
+
+  def validate_advisor_continuation(_session, _context),
+    do: {:error, "Advisor continuation requires a trusted active Runner context"}
+
+  defp active_config?(%{model: model, model_ref: ref}, %Config{model: model} = config) do
+    provider_config = config.provider_config || %{}
+    key = provider_config[:provider_key] || provider_config["provider_key"]
+    ref == model or (is_binary(key) and ref == key <> "/" <> model)
+  end
+
+  defp active_config?(_, _), do: false
 
   @doc """
   Whether a delegated run may still use its tools. Sync children live only
@@ -117,7 +159,8 @@ defmodule Handbean.Agent.Delegation.Policy do
   """
   def child_opts(context, budget, %Profile{} = profile, parent \\ %{}, selection \\ %{}) do
     with {:ok, model, provider, provider_config, reasoning_level} <-
-           model_opts(context, profile, selection) do
+           model_opts(context, profile, selection),
+         :ok <- validate_advisor_target(context, profile, selection, model, provider_config) do
       delegation_parent =
         context
         |> Map.take([:conversation_id, :run_id, :runner_pid])
@@ -190,9 +233,42 @@ defmodule Handbean.Agent.Delegation.Policy do
 
   defp resolve_model(context, profile, selection) do
     case model_opts(context, profile, selection) do
-      {:ok, _, _, _, _} -> :ok
-      error -> error
+      {:ok, model, _provider, provider_config, _reasoning} ->
+        validate_advisor_target(context, profile, selection, model, provider_config)
+
+      error ->
+        error
     end
+  end
+
+  defp validate_advisor_target(
+         context,
+         %Profile{name: "advisor", source: :builtin},
+         selection,
+         model,
+         provider_config
+       ) do
+    parent = context.delegation_config
+    {:ok, requested} = requested_model(selection)
+    inherited? = is_nil(requested) and not is_binary((parent.advisor || %{})[:provider_id])
+
+    if inherited? or
+         Advisor.same_resolved_model?(
+           model,
+           provider_config,
+           parent.model,
+           parent.provider_config
+         ) do
+      {:error, same_model_message()}
+    else
+      :ok
+    end
+  end
+
+  defp validate_advisor_target(_context, _profile, _selection, _model, _provider_config), do: :ok
+
+  def same_model_message do
+    "Advisor uses the same model as the active parent run; skip consultation and review and check the work yourself. No advisor review occurred."
   end
 
   defp mode_budget(profile, :background, _timeout), do: {:ok, profile.timeout_ms}
@@ -261,7 +337,7 @@ defmodule Handbean.Agent.Delegation.Policy do
       is_map(advisor) and is_binary(advisor[:provider_id]) ->
         configured_model(
           context,
-          "#{advisor.provider_id}/#{advisor.model_id}",
+          advisor[:composite_id] || "#{advisor.provider_id}/#{advisor.model_id}",
           requested_reasoning || advisor[:reasoning],
           :advisor
         )
@@ -361,12 +437,11 @@ defmodule Handbean.Agent.Delegation.Policy do
 
   defp parent_composite_id(config) do
     model = config.model
-    provider = config.provider_config[:provider] || config.provider_config["provider"]
+    provider_config = config.provider_config || %{}
+    provider = provider_config[:provider_key] || provider_config["provider_key"]
 
-    cond do
-      is_binary(model) and String.contains?(model, "/") -> model
-      is_binary(provider) and is_binary(model) -> "#{provider}/#{model}"
-      true -> nil
+    if is_binary(provider) and provider != "" and is_binary(model) and model != "" do
+      "#{provider}/#{model}"
     end
   end
 

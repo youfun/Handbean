@@ -58,28 +58,39 @@ defmodule Handbean.Tool.Builtin.TaskStatus do
         {:error, "child_conversation_id is required for #{action}"}
 
       true ->
-        dispatch(action, parent, child, input) |> render()
+        dispatch(action, parent, child, input, context) |> render()
     end
   end
 
   def execute(_, _), do: {:error, "action must be one of #{Enum.join(@actions, ", ")}"}
 
-  defp dispatch("list", parent, _child, _input), do: Delegation.status(parent, :list)
-  defp dispatch("get", parent, child, _input), do: Delegation.status(parent, :get, child)
-  defp dispatch("cancel", parent, child, _input), do: Delegation.status(parent, :cancel, child)
-  defp dispatch("apply", parent, child, _input), do: Delegation.worktree(parent, :apply, child)
+  defp dispatch("list", parent, _child, _input, _context), do: Delegation.status(parent, :list)
 
-  defp dispatch("discard", parent, child, _input),
+  defp dispatch("get", parent, child, _input, _context),
+    do: Delegation.status(parent, :get, child)
+
+  defp dispatch("cancel", parent, child, _input, _context),
+    do: Delegation.status(parent, :cancel, child)
+
+  defp dispatch("apply", parent, child, _input, _context),
+    do: Delegation.worktree(parent, :apply, child)
+
+  defp dispatch("discard", parent, child, _input, _context),
     do: Delegation.worktree(parent, :discard, child)
 
-  defp dispatch("resume", parent, child, _input), do: Delegation.resume_task(parent, child)
+  defp dispatch("resume", parent, child, _input, context),
+    do: Delegation.resume_task(parent, child, source: :delegation, active_context: context)
 
-  defp dispatch("message", parent, child, %{"message" => text})
+  defp dispatch("message", parent, child, %{"message" => text}, context)
        when is_binary(text) and byte_size(text) <= 16_000 do
-    Delegation.message(parent, child, text, forward_to_parent: true, source: :delegation)
+    Delegation.message(parent, child, text,
+      forward_to_parent: true,
+      source: :delegation,
+      active_context: context
+    )
   end
 
-  defp dispatch("message", _parent, _child, _input),
+  defp dispatch("message", _parent, _child, _input, _context),
     do: {:error, "message (max 16000 bytes) is required"}
 
   defp render(:ok), do: {:ok, "ok"}

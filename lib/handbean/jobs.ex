@@ -22,7 +22,8 @@ defmodule Handbean.Jobs do
     ]
 
   def open_run(context, runner) when is_pid(runner) do
-    with {:ok, owner} <- owner(context), do: call({:open, owner, runner}, 5_000)
+    with {:ok, owner} <- owner(context),
+         do: call({:open, owner, runner, context[:candidate_queue]}, 5_000)
   end
 
   def close_run(_context, status)

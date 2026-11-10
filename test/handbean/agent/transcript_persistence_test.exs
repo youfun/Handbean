@@ -3,6 +3,62 @@ defmodule Handbean.Agent.TranscriptPersistenceTest do
 
   alias Handbean.Agent.TranscriptPersistence
 
+  test "sending a message separates streams while retry and conflict leave later text open" do
+    {:ok, conversation} = Handbean.ConversationStore.create("default", timeline: [])
+    id = conversation["id"]
+    opts = [run_id: "message-stream"]
+    payload = %{run_id: "message-stream", tool_call_id: "send-1", message: "progress"}
+
+    assert :ok = TranscriptPersistence.handle_event(id, {:run_start, %{}}, opts)
+
+    assert :ok =
+             TranscriptPersistence.handle_event(id, {:message_delta, %{chunk: "before"}}, opts)
+
+    assert :ok = TranscriptPersistence.handle_event(id, {:message_sent, payload}, opts)
+    assert :ok = TranscriptPersistence.handle_event(id, {:message_delta, %{chunk: "later"}}, opts)
+    assert :ok = TranscriptPersistence.handle_event(id, {:message_sent, payload}, opts)
+
+    assert {:error, :message_conflict} =
+             TranscriptPersistence.handle_event(
+               id,
+               {:message_sent, %{payload | message: "changed"}},
+               opts
+             )
+
+    assert :ok =
+             TranscriptPersistence.handle_event(id, {:message_delta, %{chunk: " finished"}}, opts)
+
+    assert :ok = TranscriptPersistence.handle_event(id, {:run_end, %{status: :completed}}, opts)
+
+    assert [before, sent, later] = Handbean.ConversationStore.load_messages(id)
+    assert before["content"] == "before"
+    assert sent["content"] == "progress"
+    assert sent["status"] == "completed"
+    assert later["content"] == "later finished"
+    assert later["status"] == "completed"
+  end
+
+  test "message publication failure does not acknowledge or broadcast a saved message" do
+    {:ok, conversation} = Handbean.ConversationStore.create("default", timeline: [])
+    id = conversation["id"]
+
+    event =
+      {:message_sent, %{run_id: "failed-message", tool_call_id: "send-1", message: "progress"}}
+
+    owner = self()
+
+    opts = [
+      run_id: "failed-message",
+      transcript_store: __MODULE__.FailingStore,
+      fail_operation: :append,
+      on_event: fn event -> send(owner, {:published, event}) end
+    ]
+
+    assert {:error, :enospc} = Handbean.Agent.Runner.Events.persist(id, event, opts)
+    assert [] = Handbean.ConversationStore.load_messages(id)
+    refute_received {:published, _}
+  end
+
   test "message consumption failures are returned rather than acknowledged" do
     {:ok, conversation} = Handbean.ConversationStore.create("default", timeline: [])
     id = conversation["id"]
@@ -168,6 +224,8 @@ defmodule Handbean.Agent.TranscriptPersistenceTest do
 
   defmodule FailingStore do
     alias Handbean.ConversationTranscriptStore.ConversationStore, as: Store
+
+    defdelegate list(id, opts), to: Store
 
     def append(id, entry, opts) do
       if opts[:fail_operation] == :append,
