@@ -190,7 +190,11 @@ defmodule Handbean.Agent.Config do
     candidate = from_opts(opts)
 
     advisor =
-      Handbean.Agent.Advisor.for_model(current.advisor, candidate.model, candidate.provider_config)
+      Handbean.Agent.Advisor.for_model(
+        current.advisor,
+        candidate.model,
+        candidate.provider_config
+      )
 
     system_prompt =
       current.system_prompt

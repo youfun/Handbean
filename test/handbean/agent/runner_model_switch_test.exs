@@ -28,6 +28,7 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
         stop_run!(sid)
         drain_terminal_callbacks!()
         sync_runtime_observers!()
+        stop_search_index!(home_dir)
       after
         if old_home, do: System.put_env("HOME", old_home), else: System.delete_env("HOME")
         File.rm_rf(home_dir)
@@ -499,6 +500,16 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       send(owner, {:advisor_provider_request, body})
 
+      if body =~ "Review the revision" do
+        send(owner, {:advisor_follow_up_waiting, self()})
+
+        receive do
+          :finish_advisor_follow_up -> :ok
+        after
+          5_000 -> raise "advisor follow-up fixture timed out"
+        end
+      end
+
       Req.Test.json(conn, %{
         id: "response",
         object: "chat.completion",
@@ -689,10 +700,19 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
 
     assert response =~ child
     assert_receive {:advisor_provider_request, _}, 2_000
+    assert_receive {:advisor_follow_up_waiting, provider_task}, 2_000
+
+    assert {:ok, %{child_run_id: child_run_id}} =
+             Handbean.Agent.Delegation.status(sid, :get, child)
+
+    assert is_binary(child_run_id)
+    # Finish the exercised follow-up before the test transaction ends.
+    assert {:ok, %{status: :cancelled}} = Handbean.Agent.Delegation.status(sid, :cancel, child)
+    send(provider_task, :finish_advisor_follow_up)
 
     assert_eventually(fn ->
       assert {:ok, %{status: status}} = Handbean.Agent.Delegation.status(sid, :get, child)
-      assert status in [:completed, "completed"]
+      assert status in [:cancelled, "cancelled"]
     end)
 
     sync_runtime_observers!()
@@ -950,6 +970,31 @@ defmodule Handbean.Agent.RunnerModelSwitchTest do
     assert_receive {:model_switch_provider_request, "sol", "sol-model", ^task}, 2_000
     send(task, :finish)
     assert_receive {:DOWN, ^monitor, :process, ^runner, _reason}, 2_000
+  end
+
+  defp stop_search_index!(workspace) do
+    watcher = Process.whereis(Handbean.Search.Watcher)
+    state = :sys.get_state(watcher)
+
+    case state.workspaces[Path.expand(workspace)] do
+      %{index: index} ->
+        assert :ok = Handbean.Search.await(index, 5_000)
+
+        assert_eventually(fn ->
+          entry = :sys.get_state(watcher).workspaces[Path.expand(workspace)]
+          assert entry.git_pid == nil
+          assert entry.timer == nil
+        end)
+
+        GenServer.stop(index, :normal)
+
+        assert_eventually(fn ->
+          refute Map.has_key?(:sys.get_state(watcher).workspaces, Path.expand(workspace))
+        end)
+
+      nil ->
+        :ok
+    end
   end
 
   defp opts(provider) do
