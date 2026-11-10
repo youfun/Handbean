@@ -93,6 +93,68 @@ defmodule Handbean.E2E.HostBrowserTest do
            )
   end
 
+  test "a sequence reaches the provider and durable transcript as one browser call" do
+    %{workspace: workspace} = E2EHarness.isolate_home!("browser-sequence")
+    E2EHarness.with_host!(%{browser_backend: :cli})
+    :ok = E2EHarness.register_tool!(Handbean.Tool.Builtin.Browser)
+    Handbean.Tool.Builtin.Browser.fix_backend!()
+
+    {:ok, conversation} = ConversationStore.create("browser-sequence-ws", permission_mode: "yolo")
+    id = conversation["id"]
+    :ok = Session.subscribe(id)
+    ExUnit.Callbacks.on_exit(fn -> E2EHarness.cancel!(id) end)
+    parent = self()
+
+    runner = fn argv, _opts ->
+      send(parent, {:browser_argv, argv})
+      text = if "snapshot" in argv, do: "button Search [ref=@e1]", else: "Page opened"
+      {:ok, %{stdout: Handbean.JSON.encode!(%{"text" => text}), stderr: "", exit_code: 0}}
+    end
+
+    script = fn messages, _tools ->
+      if Enum.any?(messages, &(&1.role == :tool_result)) do
+        "Sequence finished"
+      else
+        {:tools,
+         [
+           %{
+             name: "browser",
+             input: %{"args" => ["open", "https://example.test"], "then" => [["snapshot", "-i"]]}
+           }
+         ]}
+      end
+    end
+
+    assert {:ok, %{action: :started}} =
+             Coordinator.add_message(id, "Open and inspect the page",
+               workspace_path: workspace,
+               model: "fake-model",
+               provider: Handbean.TestSupport.FakeProvider,
+               provider_config: %{scenario: {:script, script}},
+               tools: Handbean.Agent.default_tools() ++ [Handbean.Tool.Builtin.Browser],
+               source: :cli,
+               streaming: false,
+               browser_runner: runner
+             )
+
+    assert %{status: status} = E2EHarness.await_run_end(id)
+    assert status in ["completed", :completed]
+    assert_receive {:browser_argv, first}
+    assert_receive {:browser_argv, second}
+    assert Enum.take(first, -2) == ["open", "https://example.test"]
+    assert Enum.take(second, -2) == ["snapshot", "-i"]
+    refute_receive {:browser_argv, _}
+
+    entries = E2EHarness.transcript(id)
+    assert Enum.any?(entries, &(&1["tool_name"] == "browser" and &1["tool_status"] == "done"))
+    assert inspect(entries) =~ "button Search"
+
+    assert Enum.any?(
+             entries,
+             &(&1["role"] == "assistant" and &1["content"] == "Sequence finished")
+           )
+  end
+
   test "a free chat searches through public browser navigation without approval" do
     E2EHarness.isolate_home!("free-chat-browser-search")
     E2EHarness.with_host!(%{browser_backend: :cli})

@@ -283,11 +283,21 @@ defmodule Handbean.Agent.Turn.Events do
   defp redact_tool_input("browser", input) when is_map(input) do
     input = Handbean.Log.Redactor.redact(input)
     args = Map.get(input, "args") || Map.get(input, :args)
+    subsequent = Map.get(input, "then") || Map.get(input, :then)
 
-    if is_list(args) do
+    input =
+      if is_list(args) do
+        input
+        |> Map.put("args", Handbean.Browser.Redactor.redact_args(args))
+        |> Map.delete(:args)
+      else
+        input
+      end
+
+    if is_list(subsequent) do
       input
-      |> Map.put("args", Handbean.Browser.Redactor.redact_args(args))
-      |> Map.delete(:args)
+      |> Map.put("then", Enum.map(subsequent, &Handbean.Browser.Redactor.redact_args/1))
+      |> Map.delete(:then)
     else
       input
     end

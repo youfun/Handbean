@@ -57,7 +57,7 @@ defmodule Handbean.Browser.Cli do
   Returns `{:ok, raw}` or `{:error, :missing_binary, binary}`.
   """
   @spec run([String.t()], keyword()) ::
-          {:ok, map()} | {:error, :missing_binary, String.t()} | {:error, String.t()}
+          {:ok, map()} | {:error, :missing_binary, String.t()} | {:error, :deadline | String.t()}
   def run(args, opts \\ []) when is_list(args) do
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
 
@@ -74,7 +74,8 @@ defmodule Handbean.Browser.Cli do
     runner = Keyword.get(opts, :runner)
 
     with {:ok, executable} <- resolve_executable(opts, find),
-         :ok <- ensure_chrome_relay_compatible(executable, opts) do
+         :ok <- ensure_chrome_relay_compatible(executable, opts),
+         {:ok, timeout_ms} <- remaining_timeout(timeout_ms, opts) do
       argv = planned_argv(args, opts)
       maybe_prepare_screenshot_dir(opts)
       run_opts = [timeout_ms: timeout_ms, executable: executable]
@@ -84,6 +85,20 @@ defmodule Handbean.Browser.Cli do
       else
         spawn_cli(executable, argv, timeout_ms, opts)
       end
+    end
+  end
+
+  defp remaining_timeout(timeout_ms, opts) do
+    case Keyword.get(opts, :deadline_ms) do
+      deadline when is_integer(deadline) ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+
+        if remaining > 0,
+          do: {:ok, min(timeout_ms, remaining)},
+          else: {:error, :deadline}
+
+      _ ->
+        {:ok, timeout_ms}
     end
   end
 
@@ -166,8 +181,14 @@ defmodule Handbean.Browser.Cli do
   defp read_compatibility(executable, opts) do
     result =
       case Keyword.get(opts, :version_reader) do
-        reader when is_function(reader, 1) -> reader.(executable)
-        _ -> spawn_cli(executable, ["--version"], @version_timeout_ms, opts)
+        reader when is_function(reader, 1) ->
+          reader.(executable)
+
+        _ ->
+          case remaining_timeout(@version_timeout_ms, opts) do
+            {:ok, timeout} -> spawn_cli(executable, ["--version"], timeout, opts)
+            {:error, reason} -> {:error, reason}
+          end
       end
 
     case result do
@@ -235,7 +256,8 @@ defmodule Handbean.Browser.Cli do
   defp spawn_cli(executable, argv, timeout_ms, opts) do
     workspace = Keyword.get(opts, :workspace_path)
 
-    with {:ok, env} <- WorkspaceEnvironment.port_env(workspace) do
+    with {:ok, env} <- WorkspaceEnvironment.port_env(workspace),
+         {:ok, remaining} <- remaining_timeout(timeout_ms, opts) do
       port_opts = [
         :binary,
         :exit_status,
@@ -253,15 +275,27 @@ defmodule Handbean.Browser.Cli do
           do: port_opts,
           else: [{:env, CommandEnvironment.encode_port_env(env)} | port_opts]
 
-      port = Port.open({:spawn_executable, executable}, port_opts)
+      deadline = System.monotonic_time(:millisecond) + remaining
 
-      os_pid =
-        case Port.info(port, :os_pid) do
-          {:os_pid, pid} -> pid
-          _ -> nil
+      deadline =
+        case Keyword.get(opts, :deadline_ms) do
+          absolute when is_integer(absolute) -> min(deadline, absolute)
+          _ -> deadline
         end
 
-      collect(port, os_pid, System.monotonic_time(:millisecond) + timeout_ms, [])
+      if deadline <= System.monotonic_time(:millisecond) do
+        {:error, :deadline}
+      else
+        port = Port.open({:spawn_executable, executable}, port_opts)
+
+        os_pid =
+          case Port.info(port, :os_pid) do
+            {:os_pid, pid} -> pid
+            _ -> nil
+          end
+
+        collect(port, os_pid, deadline, [])
+      end
     end
   rescue
     e -> {:error, "Failed to spawn #{@binary}: #{Exception.message(e)}"}

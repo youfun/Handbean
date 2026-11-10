@@ -37,9 +37,17 @@ defmodule Handbean.Permissions.Remember do
   end
 
   defp do_pattern("browser", input) do
-    case Handbean.Browser.Policy.command_token(input) do
-      "" -> "browser"
-      command -> "browser(#{command}:*)"
+    if Handbean.Tool.Builtin.Browser.backend() == :cli and
+         Handbean.Browser.Sequence.requested?(input) do
+      case Handbean.Browser.Sequence.fingerprint(input) do
+        {:ok, fingerprint} -> "browser(sequence:#{fingerprint})"
+        :error -> "browser(sequence:invalid)"
+      end
+    else
+      case Handbean.Browser.Policy.command_token(input) do
+        "" -> "browser"
+        command -> "browser(#{command}:*)"
+      end
     end
   end
 

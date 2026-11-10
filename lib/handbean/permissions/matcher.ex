@@ -59,6 +59,11 @@ defmodule Handbean.Permissions.Matcher do
     glob_match?(arg_pattern, input_value(input, ["query", :query]))
   end
 
+  defp arg_match?("browser", "sequence:" <> fingerprint, input) do
+    Handbean.Tool.Builtin.Browser.backend() == :cli and
+      Handbean.Browser.Sequence.fingerprint(input) == {:ok, fingerprint}
+  end
+
   defp arg_match?("browser", arg_pattern, input) do
     command_pattern =
       case String.split(arg_pattern, ":", parts: 2) do

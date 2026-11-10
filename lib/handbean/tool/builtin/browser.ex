@@ -14,7 +14,17 @@ defmodule Handbean.Tool.Builtin.Browser do
 
   @behaviour Handbean.Agent.Tool
 
-  alias Handbean.Browser.{Chrome, Cli, Policy, Result, Session, WebViewSession, WebViewSupervisor}
+  alias Handbean.Browser.{
+    Chrome,
+    Cli,
+    Policy,
+    Result,
+    Sequence,
+    Session,
+    WebViewSession,
+    WebViewSupervisor
+  }
+
   alias Handbean.Settings
 
   @mobile_actions ~w(open snapshot eval click fill back show hide close)
@@ -32,13 +42,13 @@ defmodule Handbean.Tool.Builtin.Browser do
           "in the installed system browser."
 
       _ ->
-        "Drive a real browser for web research, reading live docs, clicking, " <>
-          "filling forms, taking screenshots, and extracting page content. " <>
-          "To search the web, use open with a URL-encoded HTTPS search-results URL " <>
-          "(for example open https://www.google.com/search?q=vitamin%20D3), then snapshot -i; " <>
-          "there is no search command. Pass other CLI args after agent-browser (for example " <>
-          "click @eN, fill @eN text, type @eN text, or keyboard type text). Keep each text " <>
-          "payload in one array item. Do not include --json or the binary name."
+        "Browse the web using agent-browser argv. Search with open " <>
+          "https://www.google.com/search?q=vitamin%20D3 (URL-encode the query), " <>
+          "then snapshot -i; there is no search command. Pass each argument or text payload " <>
+          "as a separate string; omit --json and the binary name. Use click @eN, " <>
+          "fill @eN text, keyboard type text, or eval for page JavaScript. For known steps use " <>
+          "{\"args\":[\"open\",\"https://example.com\"],\"then\":[[\"snapshot\",\"-i\"]]}. " <>
+          "Steps run in order and stop on failure. Inspect results before choosing dependent steps."
     end
   end
 
@@ -109,13 +119,41 @@ defmodule Handbean.Tool.Builtin.Browser do
   end
 
   defp execute_desktop(input, context) do
-    with {:ok, args} <- fetch_args(input),
+    if Sequence.requested?(input) do
+      execute_sequence(input, context)
+    else
+      with {:ok, args} <- fetch_args(input),
+           {:ok, timeout_ms} <- fetch_timeout(input),
+           {:ok, session_mode} <- fetch_session_mode(input),
+           :ok <- reject_sensitive_paths(args, context),
+           :ok <- reject_denied(args) do
+        run_cli(args, timeout_ms, session_mode, context)
+      end
+    end
+  end
+
+  defp execute_sequence(input, context) do
+    with {:ok, commands} <- Sequence.commands(input),
          {:ok, timeout_ms} <- fetch_timeout(input),
          {:ok, session_mode} <- fetch_session_mode(input),
-         :ok <- reject_sensitive_paths(args, context),
-         :ok <- reject_denied(args) do
-      run_cli(args, timeout_ms, session_mode, context)
+         :ok <- preflight_sequence(commands, context) do
+      run_sequence(commands, timeout_ms, session_mode, context)
     end
+  end
+
+  defp preflight_sequence(commands, context) do
+    Enum.reduce_while(commands, :ok, fn args, :ok ->
+      case reject_sensitive_paths(args, context) do
+        :ok ->
+          case reject_denied(args) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+
+        error ->
+          {:halt, error}
+      end
+    end)
   end
 
   defp execute_webview(input, context) do
@@ -202,20 +240,236 @@ defmodule Handbean.Tool.Builtin.Browser do
 
   defp run_cli(args, timeout_ms, session_mode, context) do
     with {:ok, opts} <- cli_opts(args, timeout_ms, session_mode, context) do
-      case Cli.run(args, opts) do
-        {:ok, raw} ->
-          raw
-          |> Result.parse(artifact_dir: artifact_dir(context))
-          |> wrap_parsed(context)
+      run_cli_with_opts(args, opts, context)
+    end
+  end
 
-        {:error, :missing_binary, binary} ->
-          parsed = Result.missing_binary(binary)
-          {:error, parsed.content, parsed.details}
+  defp run_cli_with_opts(args, opts, context) do
+    case Cli.run(args, opts) do
+      {:ok, raw} ->
+        raw
+        |> Result.parse(artifact_dir: artifact_dir(context))
+        |> wrap_parsed(context)
 
-        {:error, reason} when is_binary(reason) ->
-          {:error, reason}
+      {:error, :missing_binary, binary} ->
+        parsed = Result.missing_binary(binary)
+        {:error, parsed.content, parsed.details}
+
+      {:error, :deadline} ->
+        {:error, "Browser time budget expired before the command started.",
+         %{side_effect: :not_started, timed_out: true, failure_category: "timeout"}}
+
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
+    end
+  end
+
+  defp run_sequence(commands, timeout_ms, session_mode, context) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    deadline =
+      if is_integer(context[:run_deadline]) do
+        available = max(context.run_deadline - System.monotonic_time(:millisecond), 0)
+        reserve = min(div(available, 4), 1_000)
+        min(deadline, context.run_deadline - reserve)
+      else
+        deadline
+      end
+
+    session_command = Enum.find(commands, &(not Policy.inspection?(&1))) || hd(commands)
+
+    with {:ok, opts} <-
+           sequence_cli_opts(session_command, timeout_ms, session_mode, context, deadline),
+         :ok <- require_sequence_session(session_command, opts) do
+      opts = Keyword.put(opts, :deadline_ms, deadline)
+      run_sequence_steps(commands, opts, context, deadline, [], length(commands))
+    end
+  end
+
+  defp sequence_cli_opts(args, timeout_ms, session_mode, context, deadline) do
+    with :ok <- check_sequence_deadline(deadline),
+         {:ok, name} <- sequence_session_name(args, session_mode, context, deadline),
+         {:ok, opts} <-
+           cli_opts(args, timeout_ms, session_mode, Map.put(context, :browser_session_name, name)),
+         :ok <- check_sequence_deadline(deadline) do
+      {:ok, opts}
+    end
+  catch
+    :exit, _reason ->
+      {:error, "Browser session could not be prepared; no sequence commands were started.",
+       %{side_effect: :unknown}}
+  end
+
+  defp sequence_session_name(args, session_mode, context, deadline) do
+    cond do
+      Policy.inspection?(args) ->
+        {:ok, nil}
+
+      is_binary(context[:browser_session_name]) and context[:browser_session_name] != "" ->
+        {:ok, context[:browser_session_name]}
+
+      is_binary(context[:conversation_id]) ->
+        case Session.ensure(context[:conversation_id], session_mode,
+               workspace_id: context[:workspace_id],
+               closer: context[:browser_session_closer],
+               deadline_ms: deadline
+             ) do
+          {:ok, %{name: name}} ->
+            {:ok, name}
+
+          {:error, :deadline} ->
+            {:error, "Browser session preparation timed out; no sequence commands were started.",
+             %{side_effect: :unknown, timed_out: true, failure_category: "timeout"}}
+
+          {:error, _reason} ->
+            {:error,
+             "The managed browser session is unavailable; no sequence commands were started.",
+             %{side_effect: :unknown}}
+        end
+
+      true ->
+        {:error, "A managed browser session is required for a sequence."}
+    end
+  end
+
+  defp check_sequence_deadline(deadline) do
+    if deadline > System.monotonic_time(:millisecond),
+      do: :ok,
+      else:
+        {:error, "Browser time budget expired before the sequence started.",
+         %{side_effect: :unknown, timed_out: true, failure_category: "timeout"}}
+  end
+
+  defp require_sequence_session(args, opts) do
+    if Policy.inspection?(args) or (is_binary(opts[:session_name]) and opts[:session_name] != "") do
+      :ok
+    else
+      {:error, "A managed browser session is required for a sequence."}
+    end
+  end
+
+  defp run_sequence_steps([], _opts, _context, _deadline, completed, total) do
+    sequence_result(:ok, Enum.reverse(completed), nil, total)
+  end
+
+  defp run_sequence_steps([args | rest], opts, context, deadline, completed, total) do
+    index = length(completed) + 1
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      failure =
+        {index, "Time budget expired before this step started.",
+         %{side_effect: :not_started, timed_out: true, failure_category: "timeout"}}
+
+      sequence_result(:error, Enum.reverse(completed), failure, total)
+    else
+      result =
+        case reject_sensitive_paths(args, context) do
+          :ok -> run_sequence_step(args, Keyword.put(opts, :timeout_ms, remaining), context)
+          {:error, reason} -> {:error, reason, %{side_effect: :not_started}}
+        end
+
+      case result do
+        {:ok, text, details} ->
+          run_sequence_steps(
+            rest,
+            opts,
+            context,
+            deadline,
+            [{index, text, details} | completed],
+            total
+          )
+
+        {:error, text, details} ->
+          sequence_result(:error, Enum.reverse(completed), {index, text, details}, total)
+
+        {:error, text} ->
+          sequence_result(:error, Enum.reverse(completed), {index, text, %{}}, total)
       end
     end
+  end
+
+  defp run_sequence_step(args, opts, context) do
+    run_cli_with_opts(args, opts, context)
+  rescue
+    _exception -> {:error, "Browser command failed unexpectedly", %{side_effect: :unknown}}
+  catch
+    :exit, _reason -> {:error, "Browser command exited unexpectedly", %{side_effect: :unknown}}
+  end
+
+  defp sequence_result(status, completed, failure, total) do
+    count = length(completed)
+
+    header =
+      case failure do
+        nil ->
+          "Browser sequence completed: #{count}/#{total} steps."
+
+        {index, _, _} ->
+          "Browser sequence stopped at step #{index}: #{count}/#{total} steps completed."
+      end
+
+    step_limit = div(12_000, total)
+
+    output =
+      Enum.map(completed, fn {index, text, _details} ->
+        "Step #{index}:\n#{bound_sequence_output(text, step_limit)}"
+      end)
+
+    output =
+      case failure do
+        nil ->
+          output
+
+        {index, text, failure_details} ->
+          note =
+            if failure_details[:side_effect] == :not_started do
+              "This step and later steps were not started."
+            else
+              "Later steps were not started. The failed step may have had side effects; " <>
+                "inspect the page before retrying."
+            end
+
+          ["Step #{index} failed: #{bound_sequence_output(text, step_limit)}\n#{note}" | output]
+      end
+
+    details_list =
+      Enum.map(completed, &elem(&1, 2)) ++ if(failure, do: [elem(failure, 2)], else: [])
+
+    artifacts = Enum.flat_map(details_list, &(&1[:artifacts] || [])) |> Enum.uniq_by(& &1.path)
+    images = Enum.flat_map(details_list, &(&1[:image_sources] || [])) |> Enum.take(2)
+
+    failure_details = if failure, do: elem(failure, 2), else: %{}
+    failure_not_started? = failure_details[:side_effect] == :not_started
+
+    details = %{
+      completed_steps: count,
+      total_steps: total,
+      failed_step: if(failure, do: elem(failure, 0)),
+      unstarted_steps:
+        if(failure, do: total - count - if(failure_not_started?, do: 0, else: 1), else: 0),
+      failed_step_side_effect: failure_details[:side_effect] || if(failure, do: :unknown),
+      failure_category: failure_details[:failure_category],
+      timed_out: failure_details[:timed_out],
+      exit_code: failure_details[:exit_code],
+      side_effect:
+        if(status == :ok,
+          do: :committed,
+          else: if(count == 0 and failure_not_started?, do: :not_started, else: :unknown)
+        ),
+      artifacts: artifacts,
+      image_sources: images
+    }
+
+    {status, Enum.join([header | output], "\n\n"), details}
+  end
+
+  defp bound_sequence_output(text, limit) do
+    result = Handbean.Utils.Truncate.truncate(text, :head, max_bytes: limit)
+
+    if result.truncated,
+      do: result.content <> "\n[Step output truncated; request a narrower result.]",
+      else: result.content
   end
 
   defp wrap_parsed(%{details: %{result_category: "failure"}} = parsed, _context) do
@@ -362,13 +616,21 @@ defmodule Handbean.Tool.Builtin.Browser do
           type: "array",
           items: %{type: "string"},
           description:
-            "Arguments passed after agent-browser. To search the web, use open with a URL-encoded HTTPS search-results URL; there is no search command. For fill/type use separate selector and text items; focused keyboard type uses keyboard, type, text. Keep each text payload in one item. Do not include --json or the binary name."
+            "agent-browser argv. Search with open and a URL-encoded HTTPS search-results URL; there is no search command. Keep each text payload in one item; omit --json and the binary name."
+        },
+        then: %{
+          type: "array",
+          minItems: 1,
+          maxItems: 7,
+          items: %{type: "array", minItems: 1, items: %{type: "string"}},
+          description:
+            "Subsequent argv arrays in the same session. Stops on failure; only combine steps whose inputs are already known."
         },
         timeout_ms: %{
           type: "integer",
           minimum: 1,
           maximum: 300_000,
-          description: "Per-call subprocess watchdog in milliseconds."
+          description: "Total sequence or single-call watchdog in milliseconds."
         },
         session_mode: %{
           type: "string",

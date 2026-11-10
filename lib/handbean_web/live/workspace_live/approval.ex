@@ -13,8 +13,16 @@ defmodule HandbeanWeb.WorkspaceLive.Approval do
 
   def format_arguments(args) when is_map(args) do
     case Handbean.JSON.encode(args, pretty: true) do
-      {:ok, json} -> String.slice(json, 0, 2000)
-      {:error, _reason} -> inspect(args)
+      {:ok, json} ->
+        if Handbean.Browser.Sequence.requested?(args) and
+             match?({:ok, _}, Handbean.Browser.Sequence.commands(args)) do
+          json
+        else
+          String.slice(json, 0, 2000)
+        end
+
+      {:error, _reason} ->
+        inspect(args)
     end
   end
 

@@ -47,9 +47,11 @@ defmodule Handbean.Browser.Redactor do
     |> Enum.reverse()
   end
 
-  defp equals_sensitive_flag?(arg) do
+  defp equals_sensitive_flag?(arg) when is_binary(arg) do
     Enum.any?(@sensitive_flags, &String.starts_with?(arg, &1 <> "="))
   end
+
+  defp equals_sensitive_flag?(_arg), do: false
 
   defp mask_equals_flag(arg) do
     case String.split(arg, "=", parts: 2) do
@@ -58,19 +60,27 @@ defmodule Handbean.Browser.Redactor do
     end
   end
 
-  defp mask_positional_set_value(["cookies", "set" | rest]) when rest != [] do
-    ["cookies", "set" | replace_last(rest)]
-  end
+  defp mask_positional_set_value(args) do
+    if Enum.all?(args, &is_binary/1) and
+         Handbean.Browser.Policy.command(args) in ["cookies", "storage"] do
+      case Enum.find_index(args, &(&1 == "set")) do
+        nil ->
+          args
 
-  defp mask_positional_set_value(["storage", scope, "set" | rest])
-       when scope in ["local", "session"] and rest != [] do
-    ["storage", scope, "set" | replace_last(rest)]
-  end
+        index ->
+          next = Enum.at(args, index + 1)
+          keep_name? = is_binary(next) and not String.starts_with?(next, "-")
 
-  defp mask_positional_set_value(args), do: args
-
-  defp replace_last(list) do
-    [_last | prefix] = Enum.reverse(list)
-    Enum.reverse(["[REDACTED]" | prefix])
+          args
+          |> Enum.with_index()
+          |> Enum.map(fn {arg, position} ->
+            if position > index and not (keep_name? and position == index + 1),
+              do: "[REDACTED]",
+              else: arg
+          end)
+      end
+    else
+      args
+    end
   end
 end

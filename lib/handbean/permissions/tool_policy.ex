@@ -133,6 +133,18 @@ defmodule Handbean.Permissions.ToolPolicy do
 
   def decision(%__MODULE__{} = policy, call) when is_map(call) do
     name = to_string(Handbean.Utils.SafeMap.get_any(call, :name, "name") || "")
+    input = Handbean.Utils.SafeMap.get_any(call, :input, "input") || %{}
+
+    if name == "browser" and Handbean.Tool.Builtin.Browser.backend() == :cli and
+         Handbean.Browser.Sequence.requested?(input) do
+      browser_sequence_decision(policy, call, input)
+    else
+      decision_one(policy, call)
+    end
+  end
+
+  defp decision_one(%__MODULE__{} = policy, call) do
+    name = to_string(Handbean.Utils.SafeMap.get_any(call, :name, "name") || "")
 
     cond do
       Map.get(policy.overrides, name) == :deny ->
@@ -215,6 +227,46 @@ defmodule Handbean.Permissions.ToolPolicy do
       true ->
         release(policy.default_mode)
     end
+  end
+
+  defp browser_sequence_decision(policy, call, input) do
+    case Handbean.Browser.Sequence.commands(input) do
+      {:ok, commands} ->
+        steps = Enum.map(commands, &%{name: "browser", input: %{"args" => &1}})
+
+        cond do
+          Enum.any?(policy.deny, &Matcher.match?(&1, call)) ->
+            :deny
+
+          Enum.any?(steps, &browser_sequence_hard_denied?(policy, &1)) ->
+            :deny
+
+          true ->
+            decisions = Enum.map(steps, &decision_one(policy, &1))
+
+            cond do
+              :deny in decisions -> :deny
+              :prompt not in decisions -> :auto
+              Map.get(policy.per_tool, "browser") == :prompt -> :prompt
+              exact_sequence_grant?(policy, call) -> :auto
+              true -> :prompt
+            end
+        end
+
+      {:error, _reason} ->
+        :deny
+    end
+  end
+
+  defp browser_sequence_hard_denied?(policy, call) do
+    args = call.input["args"]
+    sensitive_call?(policy, call) or match?({:deny, _}, BrowserPolicy.classify(args))
+  end
+
+  defp exact_sequence_grant?(policy, call) do
+    Enum.any?(policy.session_allow ++ policy.allow, fn pattern ->
+      String.starts_with?(pattern, "browser(sequence:") and Matcher.match?(pattern, call)
+    end)
   end
 
   # YOLO auto-approves the gates that full access still asks about, and the

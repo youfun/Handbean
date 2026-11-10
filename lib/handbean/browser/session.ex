@@ -42,11 +42,18 @@ defmodule Handbean.Browser.Session do
           {:ok, checkout()} | {:error, term()}
   def ensure(conversation_id, session_mode, opts \\ [])
       when is_binary(conversation_id) do
+    opts =
+      Keyword.put_new_lazy(opts, :deadline_ms, fn ->
+        System.monotonic_time(:millisecond) + 9_000
+      end)
+
     mode = normalize_mode(session_mode)
 
     with :ok <- require_supervisor(),
+         :ok <- before_deadline(opts),
          {:ok, pid} <- Supervisor.start_session(conversation_id, opts) do
-      GenServer.call(pid, {:checkout, mode, opts})
+      timeout = checkout_timeout(opts)
+      GenServer.call(pid, {:checkout, mode, opts}, timeout)
     end
   end
 
@@ -65,22 +72,36 @@ defmodule Handbean.Browser.Session do
   end
 
   @impl true
-  def handle_call({:checkout, _mode, opts}, _from, %{managed_name: nil} = state) do
+  def handle_call({:checkout, mode, opts}, from, state) do
+    case before_deadline(opts) do
+      :ok -> checkout(mode, opts, from, state)
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp checkout(_mode, opts, _from, %{managed_name: nil} = state) do
     name = next_name()
     state = state |> remember_closer(opts) |> put_name(name)
     {:reply, {:ok, %{name: name, outcome: :created}}, state}
   end
 
-  def handle_call({:checkout, "auto", opts}, _from, state) do
+  defp checkout("auto", opts, _from, state) do
     state = remember_closer(state, opts)
     {:reply, {:ok, %{name: state.managed_name, outcome: :reused}}, touch(state)}
   end
 
-  def handle_call({:checkout, "fresh", opts}, _from, state) do
+  defp checkout("fresh", opts, {caller, _tag}, state) do
     state = remember_closer(state, opts)
-    close_managed(state.managed_name, state.closer)
-    name = next_name()
-    {:reply, {:ok, %{name: name, outcome: :replaced}}, put_name(state, name)}
+    close_managed(state.managed_name, state.closer, close_timeout(opts))
+
+    case {before_deadline(opts), Process.alive?(caller)} do
+      {:ok, true} ->
+        name = next_name()
+        {:reply, {:ok, %{name: name, outcome: :replaced}}, put_name(state, name)}
+
+      _ ->
+        {:reply, {:error, :deadline}, state}
+    end
   end
 
   @impl true
@@ -128,18 +149,58 @@ defmodule Handbean.Browser.Session do
 
   defp touch(state), do: %{state | updated_at: System.system_time(:millisecond)}
 
-  defp close_managed(name, closer) when is_function(closer, 1) do
-    closer.(name)
-  rescue
-    _ -> :ok
+  defp before_deadline(opts) do
+    case Keyword.get(opts, :deadline_ms) do
+      deadline when is_integer(deadline) ->
+        if deadline > System.monotonic_time(:millisecond), do: :ok, else: {:error, :deadline}
+
+      _ ->
+        :ok
+    end
   end
 
-  defp close_managed(name, _closer) when is_binary(name) do
-    _ = Cli.run(["close"], session_name: name, timeout_ms: 8_000)
+  defp checkout_timeout(opts) do
+    case Keyword.get(opts, :deadline_ms) do
+      deadline when is_integer(deadline) ->
+        max(deadline - System.monotonic_time(:millisecond), 0) + 1_000
+
+      _ ->
+        10_000
+    end
+  end
+
+  defp close_timeout(opts) do
+    case Keyword.get(opts, :deadline_ms) do
+      deadline when is_integer(deadline) ->
+        min(max(deadline - System.monotonic_time(:millisecond), 1), 8_000)
+
+      _ ->
+        8_000
+    end
+  end
+
+  defp close_managed(name, closer, timeout_ms \\ 8_000)
+
+  defp close_managed(name, closer, timeout_ms) when is_function(closer, 1) do
+    {pid, ref} = spawn_monitor(fn -> closer.(name) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+    after
+      timeout_ms ->
+        Process.exit(pid, :kill)
+        Process.demonitor(ref, [:flush])
+        :ok
+    end
+  end
+
+  defp close_managed(name, _closer, timeout_ms) when is_binary(name) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    _ = Cli.run(["close"], session_name: name, timeout_ms: timeout_ms, deadline_ms: deadline)
     :ok
   rescue
     _ -> :ok
   end
 
-  defp close_managed(_name, _closer), do: :ok
+  defp close_managed(_name, _closer, _timeout_ms), do: :ok
 end

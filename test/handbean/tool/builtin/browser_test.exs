@@ -285,4 +285,275 @@ defmodule Handbean.Tool.Builtin.BrowserTest do
       end
     end
   end
+
+  describe "ordered browser sequences" do
+    test "runs known steps in one call and returns their outputs in order" do
+      runner = fn argv, _opts ->
+        send(self(), {:sequence_argv, argv})
+
+        text = if "snapshot" in argv, do: "button Search [ref=@e1]", else: "Opened"
+        {:ok, %{stdout: Handbean.JSON.encode!(%{"text" => text}), stderr: "", exit_code: 0}}
+      end
+
+      input = %{
+        "args" => ["open", "https://example.com"],
+        "then" => [["snapshot", "-i"]]
+      }
+
+      assert {:ok, content, details} =
+               Browser.execute(
+                 input,
+                 context(%{browser_runner: runner, browser_session_name: "seq"})
+               )
+
+      assert content =~ "2/2 steps"
+      assert content =~ "Step 1:\nOpened"
+      assert content =~ "Step 2:\nbutton Search [ref=@e1]"
+      assert details.completed_steps == 2
+      assert_received {:sequence_argv, first}
+      assert_received {:sequence_argv, second}
+      assert Enum.take(first, -2) == ["open", "https://example.com"]
+      assert Enum.take(second, -2) == ["snapshot", "-i"]
+      assert ["--session", "seq"] = Enum.slice(first, 1, 2)
+      assert ["--session", "seq"] = Enum.slice(second, 1, 2)
+    end
+
+    test "rejects invalid or forbidden later steps before any execution" do
+      runner = fn _argv, _opts -> flunk("no step should run") end
+      context = context(%{browser_runner: runner, browser_session_name: "seq"})
+
+      for later <- [
+            [["open", "file:///etc/passwd"]],
+            [["upload", "@e1", "~/.ssh/id_rsa"]],
+            [["batch", "snapshot"]],
+            [["snapshot"], []],
+            [["snapshot", 1]],
+            []
+          ] do
+        assert {:error, _reason} =
+                 strip_details(
+                   Browser.execute(%{"args" => ["snapshot"], "then" => later}, context)
+                 )
+      end
+
+      assert {:error, _reason} =
+               strip_details(
+                 Browser.execute(%{"args" => ["close"], "then" => [["snapshot"]]}, context)
+               )
+
+      assert {:error, _reason} =
+               strip_details(
+                 Browser.execute(
+                   %{"args" => ["snapshot"], "then" => List.duplicate(["snapshot"], 8)},
+                   context
+                 )
+               )
+    end
+
+    test "stops on an upstream failure even when its process exits successfully" do
+      runner = fn argv, _opts ->
+        send(self(), {:sequence_argv, argv})
+
+        response =
+          if "click" in argv do
+            %{"success" => false, "error" => "element not found"}
+          else
+            %{"success" => true, "data" => %{"text" => "page opened"}}
+          end
+
+        {:ok, %{stdout: Handbean.JSON.encode!(response), stderr: "", exit_code: 0}}
+      end
+
+      input = %{
+        "args" => ["open", "https://example.com"],
+        "then" => [["click", "@e1"], ["snapshot", "-i"]]
+      }
+
+      assert {:error, content, details} =
+               Browser.execute(
+                 input,
+                 context(%{browser_runner: runner, browser_session_name: "seq"})
+               )
+
+      assert content =~ "stopped at step 2: 1/3 steps completed"
+      assert content =~ "page opened"
+      assert content =~ "element not found"
+      assert content =~ "Later steps were not started"
+      assert content =~ "may have had side effects"
+      assert details.completed_steps == 1
+      assert details.failed_step == 2
+      assert details.side_effect == :unknown
+      assert_received {:sequence_argv, _}
+      assert_received {:sequence_argv, _}
+      refute_received {:sequence_argv, _}
+    end
+
+    test "stops after a timed out step and does not suggest replaying the sequence" do
+      runner = fn argv, _opts ->
+        send(self(), {:sequence_argv, argv})
+        {:ok, %{stdout: "", stderr: "", exit_code: 0, timed_out: true}}
+      end
+
+      assert {:error, content, details} =
+               Browser.execute(
+                 %{"args" => ["click", "@e1"], "then" => [["snapshot"]]},
+                 context(%{browser_runner: runner, browser_session_name: "seq"})
+               )
+
+      assert content =~ "timed out"
+      assert content =~ "inspect the page before retrying"
+      assert details.failed_step == 1
+      assert_received {:sequence_argv, _}
+      refute_received {:sequence_argv, _}
+    end
+
+    test "an expired shared deadline preserves prior results and does not start the next step" do
+      parent = self()
+
+      runner = fn argv, _opts ->
+        send(parent, {:sequence_argv, argv, self()})
+
+        receive do
+          :continue -> :ok
+        after
+          1_000 -> flunk("runner was not released")
+        end
+
+        {:ok, %{stdout: ~s({"text":"first-result"}), stderr: "", exit_code: 0}}
+      end
+
+      deadline = System.monotonic_time(:millisecond) + 50
+
+      task =
+        Task.async(fn ->
+          Browser.execute(
+            %{"args" => ["snapshot"], "then" => [["click", "@e1"]]},
+            context(%{
+              browser_runner: runner,
+              browser_session_name: "seq",
+              run_deadline: deadline
+            })
+          )
+        end)
+
+      assert_receive {:sequence_argv, _, runner_pid}, 1_000
+      Process.send_after(self(), :deadline_passed, 80)
+      assert_receive :deadline_passed, 1_000
+      send(runner_pid, :continue)
+      assert {:error, content, details} = Task.await(task)
+      assert content =~ "first-result"
+      assert content =~ "This step and later steps were not started"
+      assert details.completed_steps == 1
+      assert details.failed_step == 2
+      assert details.failed_step_side_effect == :not_started
+      assert details.unstarted_steps == 1
+      refute_received {:sequence_argv, _, _}
+    end
+
+    @tag :tmp_dir
+    test "rechecks a later file path after an earlier step changes it", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "upload.txt")
+      sensitive = Path.join(tmp_dir, ".env")
+      File.write!(path, "safe")
+      File.write!(sensitive, "fixture")
+
+      runner = fn argv, _opts ->
+        send(self(), {:sequence_argv, argv})
+        File.rm!(path)
+        File.ln_s!(sensitive, path)
+        {:ok, %{stdout: ~s({"text":"opened"}), stderr: "", exit_code: 0}}
+      end
+
+      assert {:error, content, details} =
+               Browser.execute(
+                 %{"args" => ["snapshot"], "then" => [["upload", "@e1", path]]},
+                 context(%{
+                   browser_runner: runner,
+                   browser_session_name: "seq",
+                   working_directory: tmp_dir
+                 })
+               )
+
+      assert content =~ "sensitive path blocked"
+      assert details.completed_steps == 1
+      assert details.failed_step_side_effect == :not_started
+      assert_received {:sequence_argv, _}
+      refute_received {:sequence_argv, _}
+    end
+
+    test "an error returned after an action may have run remains uncertain" do
+      runner = fn _argv, opts ->
+        receive do
+        after
+          opts[:timeout_ms] + 5 -> {:error, "connection lost after dispatch"}
+        end
+      end
+
+      assert {:error, content, details} =
+               Browser.execute(
+                 %{"args" => ["click", "@e1"], "then" => [["snapshot"]], "timeout_ms" => 30},
+                 context(%{browser_runner: runner, browser_session_name: "seq"})
+               )
+
+      assert content =~ "may have had side effects"
+      assert details.failed_step_side_effect == :unknown
+      assert details.unstarted_steps == 1
+    end
+
+    test "the CLI reports a deadline reached before it launches a command" do
+      runner = fn _argv, _opts -> flunk("expired command must not run") end
+
+      assert {:error, :deadline} =
+               Handbean.Browser.Cli.run(["snapshot"],
+                 executable: "/usr/bin/agent-browser",
+                 runner: runner,
+                 deadline_ms: System.monotonic_time(:millisecond) - 1
+               )
+    end
+
+    test "keeps a late failure visible when an earlier result is large" do
+      runner = fn argv, _opts ->
+        if "click" in argv do
+          {:ok,
+           %{
+             stdout: ~s({"success":false,"error":"late-failure-marker"}),
+             stderr: "",
+             exit_code: 0
+           }}
+        else
+          {:ok,
+           %{
+             stdout: Handbean.JSON.encode!(%{"text" => String.duplicate("a", 80_000)}),
+             stderr: "",
+             exit_code: 0
+           }}
+        end
+      end
+
+      assert {:error, content, _} =
+               Browser.execute(
+                 %{"args" => ["snapshot"], "then" => [["click", "@e1"]]},
+                 context(%{browser_runner: runner, browser_session_name: "seq"})
+               )
+
+      assert content =~ "late-failure-marker"
+      assert content =~ "Step output truncated"
+      assert byte_size(content) < 10_000
+    end
+
+    test "blocks opaque upstream batch calls even when used alone" do
+      runner = fn _argv, _opts -> flunk("raw batch must not run") end
+
+      assert {:error, reason, %{error_rule: "unsupported_action"}} =
+               Browser.execute(
+                 %{"args" => ["batch", "snapshot"]},
+                 context(%{browser_runner: runner})
+               )
+
+      assert reason =~ "use args and then"
+    end
+  end
+
+  defp strip_details({:error, reason, _details}), do: {:error, reason}
+  defp strip_details(result), do: result
 end

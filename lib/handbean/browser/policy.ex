@@ -136,7 +136,7 @@ defmodule Handbean.Browser.Policy do
                     MapSet.to_list(@auto_commands) ++
                       Map.keys(@prompt_commands) ++
                       MapSet.to_list(@native_actions) ++
-                      ["close", "quit", "unknown"] ++
+                      ["close", "quit", "batch", "unknown"] ++
                       @inspection_flags
                   )
   @backend_commands MapSet.new(~w(
@@ -561,6 +561,13 @@ defmodule Handbean.Browser.Policy do
         deny("Browser command denied: missing browser command.",
           command: "unknown",
           policy_rule: :invalid_arguments,
+          argument_role: :command
+        )
+
+      cmd == "batch" ->
+        deny("Browser command denied: use args and then for individually checked commands.",
+          command: "batch",
+          policy_rule: :unsupported_action,
           argument_role: :command
         )
 

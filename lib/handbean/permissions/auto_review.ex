@@ -572,9 +572,26 @@ defmodule Handbean.Permissions.AutoReview do
       id = Handbean.Utils.SafeMap.get_any(request, :tool_call_id, "tool_call_id")
       name = Handbean.Utils.SafeMap.get_any(request, :tool_name, "tool_name")
       args = Handbean.Utils.SafeMap.get_any(request, :arguments, "arguments") || %{}
-      "- tool_call_id=#{id} tool=#{name} arguments=#{encode_compact(args)}"
+      "- tool_call_id=#{id} tool=#{name} arguments=#{encode_request(name, args)}"
     end)
   end
+
+  # A reviewer must see every browser step. Sequence validation bounds the
+  # encoded request, so it can be reviewed in full rather than silently
+  # approving commands hidden beyond the ordinary excerpt limit.
+  defp encode_request("browser", input) when is_map(input) do
+    if Handbean.Browser.Sequence.requested?(input) and
+         match?({:ok, _}, Handbean.Browser.Sequence.commands(input)) do
+      case Handbean.JSON.encode(input) do
+        {:ok, json} -> json
+        {:error, _reason} -> encode_compact(input)
+      end
+    else
+      encode_compact(input)
+    end
+  end
+
+  defp encode_request(_name, input), do: encode_compact(input)
 
   defp encode_compact(value) do
     case Handbean.JSON.encode(value) do
