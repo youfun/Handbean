@@ -191,6 +191,11 @@ defmodule Handbean.Permissions.ToolPolicy do
       unsandboxed_bash?(name, call) ->
         escalate(policy)
 
+      # Stdin may be executable code in a shell or REPL. Approval of the launch
+      # and broad/session allow rules must not authorize arbitrary later input.
+      job_input?(name, call) ->
+        escalate(policy)
+
       # Applying a subagent worktree writes an unreviewed diff into the workspace.
       worktree_apply?(name, call) ->
         escalate(policy)
@@ -398,6 +403,13 @@ defmodule Handbean.Permissions.ToolPolicy do
 
   defp bash_browser_decision(_policy, _name, _call), do: nil
 
+  defp job_input?("job_write", call) do
+    input = Handbean.Utils.SafeMap.get_any(call, :input, "input") || %{}
+    Handbean.Utils.SafeMap.get_any(input, "input", :input) not in [nil, ""]
+  end
+
+  defp job_input?(_name, _call), do: false
+
   defp unsandboxed_bash?("bash", call) do
     input = Handbean.Utils.SafeMap.get_any(call, :input, "input") || %{}
 
@@ -436,6 +448,12 @@ defmodule Handbean.Permissions.ToolPolicy do
         cwd = input_value(input, "cwd")
         base = if is_binary(cwd) and cwd != "", do: cwd, else: root
         Handbean.Security.PathValidator.reject_sensitive_command(to_string(command), base) != :ok
+
+      "job_write" ->
+        text = Handbean.Utils.SafeMap.get_any(input, "input", :input)
+
+        is_binary(text) and
+          Handbean.Security.PathValidator.reject_sensitive_command(text, root) != :ok
 
       "browser" ->
         args = Handbean.Utils.SafeMap.get_any(input, "args", :args) || []

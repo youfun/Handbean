@@ -8,7 +8,7 @@ defmodule Handbean.Agent.CompactionCheckpoint do
   @content_type "model_compaction"
   @current_version 2
   @supported_versions [1, 2]
-  @fact_tools ~w(edit write bash job_status job_cancel)
+  @fact_tools ~w(edit write bash job_status job_write job_cancel)
   @max_fact_error 500
   @max_fact_bytes 16_000
   @max_facts 32
@@ -287,6 +287,15 @@ defmodule Handbean.Agent.CompactionCheckpoint do
           500
         ),
       "job_state" => bounded_job_state(map_value(job, :state)),
+      "input_call_id" =>
+        bounded_scalar(
+          map_value(
+            map_value(job, :input_receipt) || map_value(details, :input_receipt) ||
+              map_value(job, :last_input),
+            :call_id
+          ),
+          500
+        ),
       "operation_id" => bounded_scalar(map_value(details, :operation_id), 500),
       "before_sha256" => bounded_scalar(map_value(details, :before_sha256), 128),
       "after_sha256" => bounded_scalar(map_value(details, :after_sha256), 128),

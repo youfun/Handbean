@@ -266,6 +266,11 @@ defmodule Handbean.Tool.Registry do
     |> host_gate(Host.mcp?(), Handbean.Tool.Builtin.ReadMCPResource, :mcp)
     |> host_gate(Host.shell?(), Handbean.Tool.Builtin.Bash, :shell)
     |> host_gate(
+      Host.shell?() and Host.shell_jobs?(),
+      Handbean.Tool.Builtin.JobWrite,
+      :shell_jobs
+    )
+    |> host_gate(
       not is_nil(Host.browser_backend()),
       Handbean.Tool.Builtin.Browser,
       :browser_backend

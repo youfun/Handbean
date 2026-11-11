@@ -29,6 +29,41 @@ defmodule Handbean.Agent.Tool.ExecutorResultContractTest do
   end
 
   describe "ToolResult integration" do
+    test "job input receipts survive JSON replay without retaining raw input or output" do
+      alias Handbean.Agent.Tool.ResultContract
+
+      receipt = %{
+        call_id: "input-call",
+        accepted: true,
+        duplicate: false,
+        bytes: 4,
+        input: "private"
+      }
+
+      details = %{
+        job: %{
+          job_id: "job",
+          state: :running,
+          cursor: 12,
+          input_receipt: receipt,
+          last_input: receipt,
+          output: String.duplicate("log", 10_000)
+        },
+        input_receipt: receipt
+      }
+
+      projected = ResultContract.project_details(details)
+      assert projected.job.input_receipt == Map.delete(receipt, :input)
+      refute Map.has_key?(projected.job, :output)
+
+      replayed = projected |> Handbean.JSON.encode!() |> Handbean.JSON.decode!()
+      replayed = ResultContract.project_details(replayed)
+      assert replayed.job["cursor"] == 12
+      assert replayed.job["input_receipt"]["accepted"]
+      assert replayed.input_receipt["call_id"] == "input-call"
+      refute Map.has_key?(replayed.job["input_receipt"], "input")
+    end
+
     test "error tuples cannot be made successful by metadata" do
       for status <- [:succeeded, :running, :interrupted] do
         state = State.init(%Config{}, "probe")

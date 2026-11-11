@@ -120,7 +120,9 @@ defmodule Handbean.Jobs.Server do
           :output_idle_ms,
           :remaining_ms,
           :timeout_ms,
-          :total_output_bytes
+          :total_output_bytes,
+          :input_supported,
+          :last_input
         ])
       )
 
@@ -130,6 +132,16 @@ defmodule Handbean.Jobs.Server do
   def handle_call({:status, owner, id, cursor, deadline}, from, state) do
     case authorized_job(state, owner, id) do
       {:ok, job} -> reply_or_wait(state, job, cursor, deadline, from, :activity, owner)
+      error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:write, owner, id, call_id, input, deadline}, _from, state) do
+    with {:ok, job} <- authorized_job(state, owner, id),
+         :ok <- input_owner(job, owner),
+         {:ok, job, receipt} <- accept_input(state, job, call_id, input, deadline) do
+      {:reply, {:ok, receipt}, put_in(state.jobs[id], job)}
+    else
       error -> {:reply, error, state}
     end
   end
@@ -527,6 +539,9 @@ defmodule Handbean.Jobs.Server do
               owner: owner,
               call_id: call_id,
               port: port,
+              cwd: cwd,
+              input_receipts: %{},
+              last_input: nil,
               group: identity,
               buffer: %Buffer{},
               state: :running,
@@ -674,6 +689,75 @@ defmodule Handbean.Jobs.Server do
     put_in(state.jobs[job.id], %{job | state: :cancelling, target: target})
   end
 
+  defp input_owner(%{owner: owner, port: port}, owner) when is_port(port), do: :ok
+  defp input_owner(%{beam: _}, _), do: {:error, "BEAM jobs do not accept stdin"}
+  defp input_owner(_, _), do: {:error, "Input requires the job's original run"}
+
+  defp accept_input(state, job, call_id, input, deadline) do
+    fingerprint = :crypto.hash(:sha256, input)
+
+    case job.input_receipts[call_id] do
+      %{fingerprint: ^fingerprint} = receipt ->
+        {:ok, job, receipt |> Map.delete(:fingerprint) |> Map.put(:duplicate, true)}
+
+      %{} ->
+        {:error, "Input call ID already used with different input"}
+
+      nil ->
+        with :ok <- writable_job(state, job, call_id, deadline),
+             :ok <- Handbean.Security.PathValidator.reject_sensitive_command(input, job.cwd),
+             :ok <- send_input(job.port, input) do
+          receipt = %{call_id: call_id, bytes: byte_size(input), accepted: true}
+
+          job = %{
+            job
+            | input_receipts:
+                Map.put(job.input_receipts, call_id, Map.put(receipt, :fingerprint, fingerprint)),
+              last_input: receipt
+          }
+
+          {:ok, job, Map.put(receipt, :duplicate, false)}
+        end
+    end
+  end
+
+  defp writable_job(state, job, call_id, deadline) do
+    scope = state.scopes[job.owner]
+
+    cond do
+      not match?(%{open?: true}, scope) ->
+        {:error, "Run scope is not open for input"}
+
+      not Process.alive?(scope.runner) ->
+        {:error, "Run owner has exited"}
+
+      deadline <= now() ->
+        {:error, "Input deadline expired before delivery"}
+
+      job.state != :running or job.created_at + job.timeout_ms <= now() ->
+        {:error, "Job is no longer running; input was not sent"}
+
+      map_size(job.input_receipts) >= 256 ->
+        {:error, "Job input receipt capacity exhausted; input was not sent"}
+
+      Enum.any?(state.jobs, fn {_id, other} ->
+        other.owner == job.owner and Map.has_key?(Map.get(other, :input_receipts, %{}), call_id)
+      end) ->
+        {:error, "Input call ID already used for another job"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp send_input(port, input) do
+    if Port.command(port, input, [:nosuspend]),
+      do: :ok,
+      else: {:error, "Job stdin is busy; input was not accepted"}
+  rescue
+    ArgumentError -> {:error, "Job stdin is closed; input was not sent"}
+  end
+
   defp authorized_job(state, owner, id) do
     job = state.jobs[id]
 
@@ -707,7 +791,13 @@ defmodule Handbean.Jobs.Server do
     }
 
     Buffer.read(job.buffer, cursor, job.state in @terminal)
-    |> Map.merge(%{job_id: job.id, state: job.state, cleanup_error: job.cleanup_error})
+    |> Map.merge(%{
+      job_id: job.id,
+      state: job.state,
+      cleanup_error: job.cleanup_error,
+      input_supported: is_port(job[:port]),
+      last_input: job[:last_input]
+    })
     |> Map.merge(timing)
     |> Map.merge(
       Map.take(job, [

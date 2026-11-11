@@ -396,6 +396,10 @@ defmodule Handbean.Agent.Config do
       work, and apply any changed requirements. A question or aside does not cancel
       the task. For long commands use run-scoped background jobs, and inspect the same
       job with `job_status`; do not relaunch it when a wait yields for a user message.
+      For stdin-driven CLIs, start `bash` with `job=true`, then use `job_write` on the
+      same job ID to send input and wait. Carry forward output cursors and use longer
+      waits for quiet work. If input delivery is uncertain, inspect the job's last_input
+      receipt instead of sending it again with a new call ID.
       Finish or explicitly cancel outstanding jobs before giving your final answer.
       """)
     else

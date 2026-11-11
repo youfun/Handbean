@@ -71,6 +71,22 @@ defmodule Handbean.HostTest do
     assert Host.get(:git_backend) == nil
   end
 
+  test "managed stdin follows explicit shell job capabilities at registration and execution" do
+    for host <- [%{shell: false, shell_jobs: true}, %{shell: true, shell_jobs: false}] do
+      Host.put!(host)
+      refute Handbean.Tool.Builtin.JobWrite in Handbean.Tool.Registry.host_tool_modules()
+
+      assert {:error, "Bash jobs unavailable on this host; use synchronous Bash"} =
+               Handbean.Tool.Builtin.JobWrite.execute(
+                 %{"job_id" => "job", "input" => "yes\n"},
+                 %{}
+               )
+    end
+
+    Host.put!(%{shell: true, shell_jobs: true})
+    assert Handbean.Tool.Builtin.JobWrite in Handbean.Tool.Registry.host_tool_modules()
+  end
+
   test "unknown shell isolation fails closed" do
     Host.put!(%{shell: true, shell_isolation: :invented})
     assert Host.shell_isolation() == :invalid

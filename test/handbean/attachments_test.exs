@@ -1282,6 +1282,24 @@ defmodule Handbean.AttachmentsTest do
         "output" => "still running"
       },
       %{
+        "id" => "structured-job-input",
+        "content_type" => "tool",
+        "message_type" => "tool",
+        "role" => "tool",
+        "tool_use_id" => "job-input-call",
+        "tool_name" => "job_write",
+        "tool_status" => "done",
+        "input" => %{"job_id" => "job-1", "input" => "yes\n"},
+        "details" => %{
+          "job" => %{
+            "job_id" => "job-1",
+            "state" => "running",
+            "input_receipt" => %{"call_id" => "job-input-call", "accepted" => true}
+          }
+        },
+        "output" => "input accepted"
+      },
+      %{
         "id" => "structured-job-cancelling",
         "content_type" => "tool",
         "message_type" => "tool",
@@ -1393,6 +1411,11 @@ defmodule Handbean.AttachmentsTest do
     assert running_query_fact["call_status"] == "completed"
     assert running_query_fact["status"] == "running"
     assert running_query_fact["job_state"] == "running"
+
+    input_fact = Enum.find(facts, &(&1["entry_id"] == "structured-job-input"))
+    assert input_fact["job_id"] == "job-1"
+    assert input_fact["status"] == "running"
+    assert input_fact["input_call_id"] == "job-input-call"
 
     cancelling_fact = Enum.find(facts, &(&1["entry_id"] == "structured-job-cancelling"))
     assert cancelling_fact["call_status"] == "completed"

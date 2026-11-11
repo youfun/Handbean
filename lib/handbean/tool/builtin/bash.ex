@@ -31,7 +31,9 @@ defmodule Handbean.Tool.Builtin.Bash do
       "rejected before execution; yolo and unsandboxed=true do not bypass that, and the " <>
       "precheck is not a complete shell parser. " <>
       job_description() <>
-      "if it is still running, pass the returned cursor to job_status. Do not launch another Bash " <>
+      "if it is still running, pass the returned cursor to job_status. For a CLI that reads " <>
+      "stdin, start with job=true and use job_write on that same job_id to send input and wait " <>
+      "for output. Jobs use pipes, not a PTY. Do not launch another Bash " <>
       "sleep command just to wait for it. Query job_status until finished before ending this run: " <>
       "run completion cancels unfinished jobs. Not a detached dev server; descendants that escape " <>
       "the process group are not contained."

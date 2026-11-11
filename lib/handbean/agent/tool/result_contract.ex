@@ -20,6 +20,7 @@ defmodule Handbean.Agent.Tool.ResultContract do
     :timed_out,
     :job,
     :job_id,
+    :input_receipt,
     :cursor,
     :cleanup_error,
     :diff_lines,
@@ -177,6 +178,9 @@ defmodule Handbean.Agent.Tool.ResultContract do
         {:changes, changes}, acc ->
           Map.put(acc, :changes, bound_changes(changes))
 
+        {:input_receipt, receipt}, acc ->
+          Map.put(acc, :input_receipt, bound_input_receipt(receipt))
+
         {:job, job}, acc when is_map(job) ->
           Map.put(acc, :job, bound_job(job))
 
@@ -278,13 +282,41 @@ defmodule Handbean.Agent.Tool.ResultContract do
   defp bound_changes(_changes), do: []
 
   defp bound_job(job) do
+    keys =
+      ~w(job_id state cursor cleanup_error exit_code input_supported last_input input_receipt)a
+
     job
-    |> Map.take([:job_id, :state, :cursor, :cleanup_error, :exit_code, "job_id", "state"])
+    |> Map.take(keys ++ Enum.map(keys, &Atom.to_string/1))
     |> Map.new(fn
-      {key, value} when is_binary(value) -> {key, bound_text(value, 500)}
-      pair -> pair
+      {key, value} when key in [:last_input, :input_receipt, "last_input", "input_receipt"] ->
+        {key, bound_input_receipt(value)}
+
+      {key, value} when is_binary(value) ->
+        {key, bound_text(value, 500)}
+
+      pair ->
+        pair
     end)
   end
+
+  defp bound_input_receipt(receipt) when is_map(receipt) do
+    Enum.reduce(receipt, %{}, fn
+      {key, value}, acc when key in [:call_id, "call_id"] and is_binary(value) ->
+        Map.put(acc, key, bound_text(value, 500))
+
+      {key, value}, acc when key in [:bytes, "bytes"] and is_integer(value) and value >= 0 ->
+        Map.put(acc, key, value)
+
+      {key, value}, acc
+      when key in [:accepted, :duplicate, "accepted", "duplicate"] and is_boolean(value) ->
+        Map.put(acc, key, value)
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp bound_input_receipt(_receipt), do: nil
 
   defp bound_recovery(recovery) when is_map(recovery) do
     recovery
@@ -357,6 +389,8 @@ defmodule Handbean.Agent.Tool.ResultContract do
           :artifact_ref,
           :artifact_unavailable,
           :exit_code,
+          :job,
+          :input_receipt,
           :started_at,
           :completed_at,
           :duration_ms,

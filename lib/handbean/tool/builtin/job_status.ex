@@ -13,7 +13,10 @@ defmodule Handbean.Tool.Builtin.JobStatus do
       "unless they changed it. Otherwise it waits up to wait_ms. Omit job_id to recover the " <>
       "most recent 32 handles in this conversation/workspace. Wait is capped at 30s and half the " <>
       "tool timeout. Empty output does not establish a stall; use state, elapsed_ms, output_idle_ms, " <>
-      "and remaining_ms together. Do not launch a Bash sleep command just to wait for another job. " <>
+      "and remaining_ms together. For a Bash job that needs stdin, use job_write with the same " <>
+      "job_id and cursor. last_input records the last accepted input call; do not resend " <>
+      "uncertain input with a new call ID. Prefer longer waits for quiet work. " <>
+      "Do not launch a Bash sleep command just to wait for another job. " <>
       "Query completion before ending the run; unfinished jobs are cancelled at run end. Later runs " <>
       "can inspect retained results, not resume execution. cancelling with cleanup_error means " <>
       "termination is not yet confirmed."

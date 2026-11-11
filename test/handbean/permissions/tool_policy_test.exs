@@ -10,6 +10,53 @@ defmodule Handbean.Permissions.ToolPolicyTest do
     if ProcessSandbox.os_enforced?(), do: :auto, else: :prompt
   end
 
+  describe "managed process input" do
+    test "nonempty input is reviewed independently of launch and broad grants" do
+      write = call("job_write", %{"job_id" => "job_1", "input" => "yes\n"})
+
+      for mode <- ["auto", "prompt"] do
+        policy =
+          ToolPolicy.from_settings(
+            %{
+              "tools" => %{
+                "default_mode" => mode,
+                "allow" => ["*"],
+                "per_tool" => %{"job_write" => "auto"}
+              }
+            },
+            %{"job_write" => :auto},
+            ["job_write"]
+          )
+
+        assert ToolPolicy.decision(policy, write) == :prompt
+      end
+
+      yolo = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "yolo"}})
+      assert ToolPolicy.decision(yolo, write) == :auto
+      deny = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "deny", "allow" => ["*"]}})
+      assert ToolPolicy.decision(deny, write) == :deny
+
+      for tools <- [
+            %{"default_mode" => "yolo", "deny" => ["job_write"]},
+            %{"default_mode" => "yolo", "per_tool" => %{"job_write" => "deny"}}
+          ] do
+        assert ToolPolicy.decision(ToolPolicy.from_settings(%{"tools" => tools}), write) == :deny
+      end
+    end
+
+    test "empty input keeps normal read policy and sensitive input remains denied in yolo" do
+      policy = ToolPolicy.from_settings(%{"tools" => %{"default_mode" => "auto"}})
+
+      for input <- [%{"job_id" => "job_1"}, %{"job_id" => "job_1", "input" => ""}] do
+        assert ToolPolicy.decision(policy, call("job_write", input)) == :auto
+      end
+
+      yolo = %{policy | default_mode: :yolo}
+      sensitive = "cat .e" <> "nv\n"
+      assert ToolPolicy.decision(yolo, call("job_write", %{"input" => sensitive})) == :deny
+    end
+  end
+
   describe "outside-workspace boundaries" do
     @tag :tmp_dir
     test "interactive modes prompt, yolo grants, and deny stays final", %{tmp_dir: root} do

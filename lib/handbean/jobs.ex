@@ -6,7 +6,9 @@ defmodule Handbean.Jobs do
   This is not OS containment and does not resume jobs after a VM restart.
 
   Context requires trusted :conversation_id, :run_id and :working_directory; tool
-  calls additionally require :tool_timeout (milliseconds), and launches :tool_call_id.
+  calls additionally require :tool_timeout (milliseconds), and launches / stdin writes :tool_call_id.
+  Stdin writes use the original run, accept at most 16KiB per call and retain up to
+  256 input receipts per job; receipts prevent replay, not prove program consumption.
   Limits: 4 running jobs/run, 16 globally, the most recent 32 retained jobs per
   conversation/workspace, 256 retained globally, 50KB output/job, and a 15-minute
   terminal TTL after its run closes. Retention limits evict the oldest terminal jobs instead of
@@ -85,6 +87,34 @@ defmodule Handbean.Jobs do
   end
 
   def status(_, _, _, _), do: {:error, "job_id must be a string or omitted"}
+
+  @doc "Write to an existing Bash job, then read incremental output without restarting it."
+  def write(id, input, cursor, wait_ms, context)
+      when is_binary(id) and id != "" and is_binary(input) and byte_size(input) <= 16_384 do
+    with :ok <- shell_supported(),
+         {:ok, owner} <- owner(context),
+         {:ok, wait} <- status_wait_budget(wait_ms, context),
+         :ok <- valid_cursor(cursor) do
+      if input == "" do
+        status(id, cursor, wait_ms, context)
+      else
+        with {:ok, call_id} <- call_id(context),
+             {:ok, receipt} <- write_input(owner, id, call_id, input, context) do
+          case call({:status, owner, id, cursor, now() + wait}, wait + 1_000) do
+            {:ok, result} ->
+              {:ok, Map.put(result, :input_receipt, receipt)}
+
+            {:error, reason} ->
+              {:error, reason <> "; input was accepted, use job_status; do not resend it",
+               %{input_receipt: receipt, side_effect: :committed, recovery: :poll}}
+          end
+        end
+      end
+    end
+  end
+
+  def write(_, _, _, _, _),
+    do: {:error, "job_id must be nonempty and input must be a string of at most 16384 bytes"}
 
   def cancel(id, context) when is_binary(id) do
     with {:ok, owner} <- owner(context),
@@ -197,6 +227,17 @@ defmodule Handbean.Jobs do
   defp valid_cursor(cursor) when is_integer(cursor) and cursor >= 0, do: :ok
   defp valid_cursor(_), do: {:error, "cursor must be a non-negative byte offset"}
   defp now, do: System.monotonic_time(:millisecond)
+
+  defp write_input(owner, id, call_id, input, context) do
+    with {:ok, wait} <- wait_budget(1_000, context) do
+      GenServer.call(Server, {:write, owner, id, call_id, input, now() + wait}, wait + 1_000)
+    end
+  catch
+    :exit, _ ->
+      {:error,
+       "Input delivery could not be confirmed; inspect job_status before any new input. " <>
+         "Do not resend with a new call ID", %{side_effect: :unknown, recovery: :poll}}
+  end
 
   defp call(message, wait) do
     GenServer.call(Server, message, max(wait, 1))
