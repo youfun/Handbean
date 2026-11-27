@@ -256,6 +256,7 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
     val tapHandle = intProp(node.props, "on_tap")
     val longPressHandle = intProp(node.props, "on_long_press")
     val doubleTapHandle = intProp(node.props, "on_double_tap")
+    val hasTouch = intProp(node.props, "on_touch") != null
     val isDisabled = boolProp(node.props, "disabled") ?: false
     val accessibilityRole = node.props["accessibility_role"] as? String
     val isButton = node.type == "box" && accessibilityRole == "button"
@@ -292,7 +293,7 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
                 role = if (isButton) Role.Button else null,
                 onLongClick = longPressHandle?.let { h -> { MobBridge.nativeSendLongPress(h) } },
                 onDoubleClick = doubleTapHandle?.let { h -> { MobBridge.nativeSendDoubleTap(h) } }
-            ) { MobBridge.nativeSendTap(tapHandle) }
+            ) { MobBridge.sendTap(tapHandle, hasTouch) }
 
         // Long press or double tap with NO on_tap: a raw detector, not
         // combinedClickable. combinedClickable would need an onClick, and
@@ -329,7 +330,7 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
         // button role.
         isButton && tapHandle != null ->
             modifier.clickable(enabled = !isDisabled, role = Role.Button) {
-                MobBridge.nativeSendTap(tapHandle)
+                MobBridge.sendTap(tapHandle, hasTouch)
             }
 
         // `enabled = !isDisabled` here too, not just on the button arm above.
@@ -339,7 +340,7 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
         // TalkBack and still firing. iOS applies .disabled() to every box
         // regardless of role, so this also keeps the platforms in step.
         tapHandle != null && node.type != "button" && !HandbeanRender.handlesOwnTap(node.type) ->
-            modifier.clickable(enabled = !isDisabled) { MobBridge.nativeSendTap(tapHandle) }
+            modifier.clickable(enabled = !isDisabled) { MobBridge.sendTap(tapHandle, hasTouch) }
 
         else -> modifier
     }
@@ -485,7 +486,7 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
         }
     }
 
-    val base = gestureModifier.then(nodeModifier(node.props))
+    val base = gestureModifier.mobTouch(node.props).then(nodeModifier(node.props))
     // Track on-screen frame + set a testTag for any node carrying an :id, so the
     // agent can read positions (Mob.Test.element_frames) without a screenshot.
     val trackId = node.props["id"] as? String
@@ -511,10 +512,17 @@ private fun RenderNodeInner(node: MobNode, modifier: Modifier) {
         "video"          -> MobVideoPlayer(node, m)
         "camera_preview" -> MobCameraPreview(node, m)
         "web_view"       -> MobWebView(node, m)
-        "native_view"    -> MobNativeViewRegistry.render(node)
+        "native_view"    -> {
+            // Registry factories take no modifier. Keep their original layout unless needed.
+            val effects = mobFractionClip(node.props).mobTouch(node.props)
+            if (effects == Modifier) MobNativeViewRegistry.render(node)
+            else Box(effects, propagateMinConstraints = true) { MobNativeViewRegistry.render(node) }
+        }
         "canvas"         -> MobCanvas(node, m)
         "gpu_view"       -> MobGpuView(node, m)
         "sheet"          -> MobSheetSlot(node) { state -> MobSheet(node, state) }
-        else             -> HandbeanRender.renderCustomNode(node, modifier, trackId)
+        else             -> HandbeanRender.renderCustomNode(
+            node, modifier.then(mobFractionClip(node.props)).mobTouch(node.props), trackId
+        )
     }
 }

@@ -50,7 +50,7 @@ internal fun MobButton(node: MobNode, modifier: Modifier) {
     // fill_width and corner_radius are driven by Elixir props (set in component
     // defaults but overridable per-node). Shape overrides M3's stadium default.
     Button(
-        onClick  = { tapHandle?.let { MobBridge.nativeSendTap(it) } },
+        onClick  = { tapHandle?.let { MobBridge.sendTap(it, intProp(node.props, "on_touch") != null) } },
         modifier = if (fillWidth) modifier.fillMaxWidth() else modifier,
         colors   = colors,
         shape    = RoundedCornerShape(cornerRad.dp),

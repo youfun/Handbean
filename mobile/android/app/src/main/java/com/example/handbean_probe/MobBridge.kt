@@ -1,6 +1,7 @@
 package com.example.handbean_probe
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -19,7 +20,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.core.content.FileProvider
 import com.example.handbean_probe.MobRenderStatsCodec.FrameSample
+import java.io.File
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
@@ -457,6 +461,26 @@ object MobBridge {
     @JvmStatic
     external fun nativeSendTap(handle: Int)
 
+    @JvmStatic
+    private external fun nativeSendPressTap(handle: Int)
+
+    internal fun sendTap(handle: Int, observesTouch: Boolean) {
+        // Touch-down can repaint before click; only those taps tolerate the older handle.
+        if (observesTouch) nativeSendPressTap(handle) else nativeSendTap(handle)
+    }
+
+    @JvmStatic
+    external fun nativeTouchDown(
+        handle: Int, pointerId: Long, x: Double, y: Double, w: Double, h: Double, ts: Long,
+        moveThrottleMs: Int, moveDelta: Double,
+    ): Int
+
+    @JvmStatic
+    external fun nativeTouchMove(token: Int, x: Double, y: Double, w: Double, h: Double, ts: Long)
+
+    @JvmStatic
+    external fun nativeTouchEnd(token: Int, cancelled: Boolean, x: Double, y: Double, w: Double, h: Double, ts: Long)
+
     /**
      * Routes a sheet dismissal back to BEAM as `{:dismiss, tag}`.
      *
@@ -841,6 +865,48 @@ object MobBridge {
                     putExtra(Intent.EXTRA_TEXT, text)
                 }
                 activity.startActivity(Intent.createChooser(intent, null))
+            }
+        }
+    }
+
+    /** Mob.Share.file/3 for explicitly staged cache files; not the workspace export API. */
+    @JvmStatic
+    fun shareFile(pid: Long, path: String, mime: String, title: String) {
+        fun fail(reason: String) = nativeDeliverAtom3(pid, "mob_share", "error", reason)
+
+        val activity = activity() ?: return fail("no_activity")
+        activity.runOnUiThread {
+            if (activity !== activity() || activity.isFinishing || activity.isDestroyed) {
+                return@runOnUiThread fail("no_activity")
+            }
+            try {
+                val root = File(activity.cacheDir, "mob_share").canonicalFile
+                val file = File(path).canonicalFile
+                // Keep the broader legacy camera provider out of this trust decision.
+                if (root.parentFile != activity.cacheDir.canonicalFile || root.name != "mob_share" ||
+                    !file.path.startsWith(root.path + File.separator)) {
+                    return@runOnUiThread fail("failed")
+                }
+                if (!file.isFile || !file.canRead()) return@runOnUiThread fail("not_found")
+
+                val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TITLE, title)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    clipData = ClipData.newRawUri(title, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(Intent.createChooser(send, title))
+            } catch (_: ActivityNotFoundException) {
+                fail("no_app")
+            } catch (_: IOException) {
+                fail("failed")
+            } catch (_: IllegalArgumentException) {
+                fail("failed")
+            } catch (_: SecurityException) {
+                fail("failed")
             }
         }
     }

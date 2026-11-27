@@ -65,6 +65,30 @@ Java_com_example_handbean_1probe_MobBridge_nativeSendTap(JNIEnv* env, jclass cls
     mob_send_tap((int)handle);
 }
 
+JNIEXPORT void JNICALL
+Java_com_example_handbean_1probe_MobBridge_nativeSendPressTap(JNIEnv* env, jclass cls, jint handle) {
+    mob_send_press_tap((int)handle);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_handbean_1probe_MobBridge_nativeTouchDown(JNIEnv* env, jclass cls, jint handle,
+    jlong pointer_id, jdouble x, jdouble y, jdouble w, jdouble h, jlong ts,
+    jint move_throttle_ms, jdouble move_delta) {
+    return (jint)mob_touch_down(handle, pointer_id, x, y, w, h, ts, move_throttle_ms, move_delta);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_handbean_1probe_MobBridge_nativeTouchMove(JNIEnv* env, jclass cls, jint token,
+    jdouble x, jdouble y, jdouble w, jdouble h, jlong ts) {
+    mob_touch_move(token, x, y, w, h, ts);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_handbean_1probe_MobBridge_nativeTouchEnd(JNIEnv* env, jclass cls, jint token,
+    jboolean cancelled, jdouble x, jdouble y, jdouble w, jdouble h, jlong ts) {
+    mob_touch_end(token, cancelled ? 1 : 0, x, y, w, h, ts);
+}
+
 // Called from MobBridge.nativeSendLongPress(handle) / nativeSendDoubleTap.
 // The senders have existed on this platform all along; what was missing was any
 // Kotlin path to them, so `on_long_press` and `on_double_tap` were registered by

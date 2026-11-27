@@ -17,18 +17,39 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 // ── Modifier helpers ──────────────────────────────────────────────────────────
 
+internal fun mobFractionClip(props: Map<String, Any?>): Modifier {
+    val width = floatProp(props, "clip_width")?.coerceIn(0f, 1f) ?: 1f
+    val height = floatProp(props, "clip_height")?.coerceIn(0f, 1f) ?: 1f
+    if (width >= 1f && height >= 1f) return Modifier
+    return Modifier.drawWithContent {
+        if (width <= 0f || height <= 0f) return@drawWithContent
+        // Leave the other edges open, including any overflow from children.
+        val openEdge = 1_000_000f
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        clipRect(
+            left = if (width < 1f && rtl) size.width * (1f - width) else -openEdge,
+            top = -openEdge,
+            right = if (width < 1f && !rtl) size.width * width else openEdge,
+            bottom = if (height < 1f) size.height * height else openEdge,
+        ) { this@drawWithContent.drawContent() }
+    }
+}
+
 internal fun nodeModifier(props: Map<String, Any?>): Modifier {
-    var m: Modifier = Modifier
+    var m = mobFractionClip(props)
     floatProp(props, "max_height")?.let { m = m.heightIn(max = it.dp) }
     val cornerRadius = floatProp(props, "corner_radius") ?: 0f
     val shape = if (cornerRadius > 0f) RoundedCornerShape(cornerRadius.dp) else null

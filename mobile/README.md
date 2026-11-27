@@ -1,6 +1,6 @@
 # Handbean Native Chat experiment
 
-Mob 0.7.39 native controls. Android renders Jetpack Compose; iOS renders
+Mob native controls (version pinned in `mix.exs`). Android renders Jetpack Compose; iOS renders
 SwiftUI. The chat and settings pages no longer embed LiveView or WebView.
 Handbean runs on-device unchanged: Coordinator owns input, Runner owns tasks,
 and ConversationTranscriptStore owns history. Phoenix remains available on
@@ -31,6 +31,10 @@ Independent package: `com.example.handbean_probe.nativechat` (launcher: **Handbe
 Does not replace or share data with `com.example.handbean_probe`.
 Debug node: `:"handbean_probe_android_nativechat@127.0.0.1"`, Dist **9200**.
 Inspect handlers using `Mob.Test` / `:rpc`; screenshots verify layout only.
+
+Android callers of `Mob.Share.file/3` must stage their file under `mob_share/`
+inside `Mob.Storage.dir(:cache)`. Handbean's workspace Open/Share actions still
+use the existing authorized export snapshots, not this low-level API.
 
 ChromeOS ARC cannot `run-as`. Persist OTP with `mix mob.pack_apk --device arc:5555`,
 then force-stop **only the nativechat package** and start
