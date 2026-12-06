@@ -189,7 +189,12 @@ defmodule HandbeanWeb.WorkspaceLive.Bootstrap do
         auto_upload: true,
         progress: progress
       )
-      |> ModelSelection.reload_workspace_counts()
+      |> load_available_skills()
+      |> then(fn s ->
+        ModelSelection.reload_workspace_counts(s,
+          skills_count: length(s.assigns[:available_skills] || [])
+        )
+      end)
       |> assign(:expanded_file_changes, MapSet.new())
       |> assign(:revert_confirm_change_id, nil)
       |> assign(:revert_message, nil)
@@ -224,7 +229,6 @@ defmodule HandbeanWeb.WorkspaceLive.Bootstrap do
       |> ConversationRouting.restore_session()
       |> Schedules.reload()
       |> ConversationSwitching.load_conversation_list()
-      |> load_available_skills()
       # Mobile mode
       |> assign(:mobile_mode, mobile_mode)
       # Mobile UI overlays
@@ -237,6 +241,7 @@ defmodule HandbeanWeb.WorkspaceLive.Bootstrap do
       |> assign(:right_panel_collapsed, false)
       |> assign(:browser_capture_token, nil)
       |> finish_boot_models()
+      |> WorkspaceNavigation.mark_workspace_context_loaded()
       |> maybe_remember_boot(params)
 
     {:ok, socket}

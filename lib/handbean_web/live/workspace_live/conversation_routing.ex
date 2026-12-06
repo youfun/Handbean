@@ -77,9 +77,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
 
             {:ok,
              socket
-             |> WorkspaceNavigation.after_switch()
-             |> RuntimeProjection.subscribe_session()
-             |> restore_session()
+             |> finish_workspace_switch()
              |> WorkspaceNavigation.close_mobile_sheets()
              |> assign(:show_schedules, true)
              |> Schedules.reload()
@@ -191,6 +189,8 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
         {:noreply, socket}
 
       {:ok, socket, draft} ->
+        socket = CliSelection.prepare_switch(socket)
+
         initialize_model = fn new_socket ->
           NewConversationDraft.apply_model_selection(new_socket, draft)
         end
@@ -305,16 +305,15 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
          socket.assigns.current_conversation_id == conv_id do
       {:ok, socket}
     else
-      with {:ok, %{"workspace_id" => ^ws_id}} <-
+      with {:ok, %{"workspace_id" => ^ws_id} = conv} <-
              Handbean.ConversationStore.get(conv_id, include_timeline?: false),
            {:ok, socket} <- drop_composer_for_switch(socket, conv_id) do
-        {socket, _conv_id} = ConversationSwitching.select_conversation(socket, ws_id, conv_id)
+        {socket, _conv_id} =
+          ConversationSwitching.select_conversation(socket, ws_id, conv_id, conversation: conv)
 
         {:ok,
          socket
-         |> WorkspaceNavigation.after_switch()
-         |> RuntimeProjection.subscribe_session()
-         |> restore_session()
+         |> finish_workspace_switch(conversation: conv)
          |> WorkspaceNavigation.close_mobile_sheets()}
       else
         {:error, %Phoenix.LiveView.Socket{} = blocked_socket} -> {:error, blocked_socket}
@@ -387,6 +386,36 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
     |> Composer.leave_new_conversation()
   end
 
+  def finish_workspace_switch(socket, opts \\ []) do
+    conversation = Keyword.get(opts, :conversation)
+    socket = RuntimeProjection.subscribe_session(socket)
+
+    {socket, same_context?} =
+      WorkspaceNavigation.prepare_workspace_switch(socket, conversation: conversation)
+
+    socket
+    |> RuntimeProjection.restore_or_sync_session(
+      conversation: conversation,
+      state_opts: ModelSelection.state_opts(),
+      skip_effective_settings?: same_context?
+    )
+    |> WorkspaceNavigation.finish_runtime()
+  end
+
+  def finish_free_switch(socket, opts \\ []) do
+    conversation = Keyword.get(opts, :conversation)
+    same_context? = WorkspaceNavigation.same_workspace_context?(socket)
+
+    socket
+    |> RuntimeProjection.subscribe_session()
+    |> WorkspaceNavigation.enter_free_chat(defer_sync?: true)
+    |> RuntimeProjection.restore_or_sync_session(
+      conversation: conversation,
+      skip_effective_settings?: same_context?
+    )
+    |> WorkspaceNavigation.finish_runtime()
+  end
+
   def restore_session(socket) do
     socket
     |> RuntimeProjection.restore_active_session()
@@ -453,14 +482,13 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationRouting do
   end
 
   defp load_pending_new_conversation_message(conversation_id) when is_binary(conversation_id) do
-    case Handbean.ConversationTranscriptStore.list(conversation_id) do
-      {:ok, entries} ->
-        entries
-        |> Enum.reverse()
-        |> Enum.find(&pending_new_conversation_entry?/1)
-        |> then(&if(&1, do: pending_from_entry(conversation_id, &1)))
+    case Handbean.ConversationTranscriptStore.latest_pending_new_conversation_draft(
+           conversation_id
+         ) do
+      {:ok, entry} when is_map(entry) ->
+        if pending_new_conversation_entry?(entry), do: pending_from_entry(conversation_id, entry)
 
-      {:error, _reason} ->
+      _ ->
         nil
     end
   end

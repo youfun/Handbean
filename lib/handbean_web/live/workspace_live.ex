@@ -23,7 +23,6 @@ defmodule HandbeanWeb.WorkspaceLive do
   alias HandbeanWeb.WorkspaceLive.Composer
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching
   alias HandbeanWeb.WorkspaceLive.{CliSelection, ModelSelection}
-  alias HandbeanWeb.WorkspaceLive.RuntimeProjection
   alias HandbeanWeb.WorkspaceLive.Skills
   alias HandbeanWeb.WorkspaceLive.ChatComponents
   alias HandbeanWeb.WorkspaceLive.ConversationSearchComponents
@@ -183,22 +182,18 @@ defmodule HandbeanWeb.WorkspaceLive do
       id = initial_conversation_id(socket.assigns.conversations_by_workspace, key)
 
       if id do
-        {socket, _id} =
+        socket =
           if boot.chat_scope == :free do
-            ConversationSwitching.select_free_conversation(socket, id)
+            {socket, _id} = ConversationSwitching.select_free_conversation(socket, id)
+            ConversationRouting.finish_free_switch(socket)
           else
-            ConversationSwitching.select_conversation(socket, boot.workspace_id, id)
+            {socket, _id} =
+              ConversationSwitching.select_conversation(socket, boot.workspace_id, id)
+
+            ConversationRouting.finish_workspace_switch(socket)
           end
 
-        socket =
-          if boot.chat_scope == :free,
-            do: WorkspaceNavigation.enter_free_chat(socket),
-            else: WorkspaceNavigation.after_switch(socket)
-
-        socket
-        |> RuntimeProjection.subscribe_session()
-        |> ConversationRouting.restore_session()
-        |> SessionMemory.remember()
+        SessionMemory.remember(socket, socket.assigns[:current_conversation])
       else
         socket
       end
@@ -216,16 +211,20 @@ defmodule HandbeanWeb.WorkspaceLive do
         _uri,
         %{assigns: %{live_action: :free}} = socket
       ) do
-    with {:ok, conv} <- Handbean.ConversationStore.get(conv_id, include_timeline?: false),
-         true <- Handbean.ConversationStore.free?(conv),
-         {:ok, socket} <- switch_free_route(socket, conv_id) do
+    if socket.assigns.current_conversation_id == conv_id and socket.assigns.chat_scope == :free do
       {:noreply, ConversationRouting.flush_pending_new_conversation_message(socket)}
     else
-      {:error, %Phoenix.LiveView.Socket{} = blocked_socket} ->
-        {:noreply, patch_current_conversation(blocked_socket)}
+      with {:ok, conv} <- Handbean.ConversationStore.get(conv_id, include_timeline?: false),
+           true <- Handbean.ConversationStore.free?(conv),
+           {:ok, socket} <- switch_free_route(socket, conv_id, conv) do
+        {:noreply, ConversationRouting.flush_pending_new_conversation_message(socket)}
+      else
+        {:error, %Phoenix.LiveView.Socket{} = blocked_socket} ->
+          {:noreply, patch_current_conversation(blocked_socket)}
 
-      _ ->
-        {:noreply, push_patch(socket, to: "/")}
+        _ ->
+          {:noreply, push_patch(socket, to: "/")}
+      end
     end
   end
 
@@ -240,14 +239,13 @@ defmodule HandbeanWeb.WorkspaceLive do
            {:ok, conv} <- Handbean.ConversationStore.get(conv_id, include_timeline?: false),
            true <- conv["workspace_id"] == ws_id,
            {:ok, socket} <- ConversationRouting.drop_composer_for_switch(socket, conv_id) do
-        {socket, _conv_id} = ConversationSwitching.select_conversation(socket, ws_id, conv_id)
+        {socket, _conv_id} =
+          ConversationSwitching.select_conversation(socket, ws_id, conv_id, conversation: conv)
 
         socket =
           socket
           |> assign(:workspace_label, ws["name"])
-          |> WorkspaceNavigation.after_switch()
-          |> RuntimeProjection.subscribe_session()
-          |> ConversationRouting.restore_session()
+          |> ConversationRouting.finish_workspace_switch(conversation: conv)
           |> WorkspaceNavigation.close_mobile_sheets()
           |> ConversationRouting.flush_pending_new_conversation_message()
 
@@ -266,18 +264,17 @@ defmodule HandbeanWeb.WorkspaceLive do
 
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
 
-  defp switch_free_route(socket, conv_id) do
+  defp switch_free_route(socket, conv_id, conv) do
     if socket.assigns.current_conversation_id == conv_id and socket.assigns.chat_scope == :free do
       {:ok, socket}
     else
       with {:ok, socket} <- ConversationRouting.drop_composer_for_switch(socket, conv_id) do
-        {socket, _conv_id} = ConversationSwitching.select_free_conversation(socket, conv_id)
+        {socket, _conv_id} =
+          ConversationSwitching.select_free_conversation(socket, conv_id, conversation: conv)
 
         {:ok,
          socket
-         |> WorkspaceNavigation.enter_free_chat()
-         |> RuntimeProjection.subscribe_session()
-         |> ConversationRouting.restore_session()
+         |> ConversationRouting.finish_free_switch(conversation: conv)
          |> WorkspaceNavigation.close_mobile_sheets()}
       end
     end

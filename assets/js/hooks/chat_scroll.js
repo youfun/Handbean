@@ -26,6 +26,7 @@ export const ChatScroll = {
     this._pointing = false;
     this._focusEntryId = this.focusEntryId();
     this._requestedFocusEntryId = null;
+    this._mutationRaf = null;
 
     requestAnimationFrame(() => {
       if (this._focusEntryId) this.focusEntry();
@@ -67,7 +68,11 @@ export const ChatScroll = {
     this.el.addEventListener("pointercancel", this.onUserIntentEnd, { passive: true });
 
     this.observer = new MutationObserver(() => {
-      this.maybeScrollToBottom();
+      if (!this.pinned || this._mutationRaf !== null) return;
+      this._mutationRaf = requestAnimationFrame(() => {
+        this._mutationRaf = null;
+        this.maybeScrollToBottom();
+      });
     });
 
     this.observer.observe(this.el, {
@@ -118,6 +123,10 @@ export const ChatScroll = {
   },
 
   destroyed() {
+    if (this._mutationRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._mutationRaf);
+      this._mutationRaf = null;
+    }
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;

@@ -421,6 +421,46 @@ defmodule Handbean.ConversationTranscriptStore.ConversationStore do
     error in Ecto.ConstraintError -> {:error, normalize_constraint(error)}
   end
 
+  @impl true
+  def latest_pending_new_conversation_draft(conversation_id, opts)
+      when is_binary(conversation_id) do
+    with :ok <- authorize_read(conversation_id, opts) do
+      case Repo.one(
+             from entry in ConversationEntry,
+               where:
+                 entry.conversation_id == ^conversation_id and
+                   entry.content_type == "user_msg" and
+                   fragment(
+                     "json_extract(?, '$.source') = 'new_conversation_draft'",
+                     entry.payload
+                   ) and
+                   fragment("json_extract(?, '$.delivery_status') = 'pending'", entry.payload),
+               order_by: [desc: entry.sequence],
+               limit: 1
+           ) do
+        nil -> {:ok, nil}
+        entry -> {:ok, public_entry(entry)}
+      end
+    end
+  end
+
+  @impl true
+  def conversation_exchange_entries(conversation_id, opts) when is_binary(conversation_id) do
+    with :ok <- authorize_read(conversation_id, opts) do
+      entries =
+        from(entry in ConversationEntry,
+          where:
+            entry.conversation_id == ^conversation_id and
+              fragment("json_extract(?, '$.origin.kind') = 'conversation'", entry.payload),
+          order_by: [asc: entry.sequence]
+        )
+        |> Repo.all()
+        |> Enum.map(&public_entry/1)
+
+      {:ok, entries}
+    end
+  end
+
   @doc false
   def delegation_report_entry(conversation_id, entry_id)
       when is_binary(conversation_id) and is_binary(entry_id) do

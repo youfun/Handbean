@@ -13,17 +13,75 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
   alias Handbean.WorkspaceFiles
   alias HandbeanWeb.WorkspaceLive.SessionMemory
 
+  def workspace_context_key(socket) do
+    {
+      socket.assigns[:chat_scope],
+      socket.assigns[:current_workspace_id],
+      socket.assigns[:workspace_path],
+      socket.assigns[:workspace_root]
+    }
+  end
+
+  def same_workspace_context?(socket) do
+    not is_nil(socket.assigns[:loaded_workspace_context]) and
+      socket.assigns[:loaded_workspace_context] == workspace_context_key(socket)
+  end
+
+  def mark_workspace_context_loaded(socket) do
+    assign(socket, :loaded_workspace_context, workspace_context_key(socket))
+  end
+
+  def prepare_workspace_switch(socket, opts \\ []) do
+    conversation = Keyword.get(opts, :conversation)
+    same_context? = same_workspace_context?(socket)
+
+    socket =
+      if same_context? do
+        socket
+      else
+        socket
+        |> assign(:workspace_tree, %{})
+        |> assign(:expanded_workspace_dirs, MapSet.new())
+        |> load_workspace_tree("")
+        |> ModelSelection.load_workspace_available_models()
+        |> load_skills()
+        |> then(fn s ->
+          ModelSelection.reload_workspace_counts(s,
+            skills_count: length(s.assigns[:available_skills] || [])
+          )
+        end)
+        |> mark_workspace_context_loaded()
+      end
+
+    {load_permission_mode_into_socket(socket, conversation), same_context?}
+  end
+
   def after_switch(socket) do
+    socket =
+      socket
+      |> ConversationState.sync_conv_state(
+        Keyword.merge(ModelSelection.state_opts(), reload?: true)
+      )
+
+    socket =
+      if same_workspace_context?(socket) do
+        socket
+      else
+        socket
+        |> assign(:workspace_tree, %{})
+        |> assign(:expanded_workspace_dirs, MapSet.new())
+        |> load_workspace_tree("")
+        |> ModelSelection.reload_workspace_models()
+        |> load_skills()
+        |> then(fn s ->
+          ModelSelection.reload_workspace_counts(s,
+            skills_count: length(s.assigns[:available_skills] || [])
+          )
+        end)
+        |> mark_workspace_context_loaded()
+      end
+
     socket
-    |> ConversationState.sync_conv_state(
-      Keyword.merge(ModelSelection.state_opts(), reload?: true)
-    )
-    |> assign(:workspace_tree, %{})
-    |> assign(:expanded_workspace_dirs, MapSet.new())
-    |> load_workspace_tree("")
-    |> ModelSelection.reload_workspace_models()
-    |> ModelSelection.reload_workspace_counts()
-    |> load_skills()
     |> load_permission_mode_into_socket()
     |> CliSelection.restore_current()
   end
@@ -149,12 +207,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
               checkout_path
             )
             |> cancel_add_project()
-            |> ConversationState.sync_conv_state(ModelSelection.state_opts())
-            |> assign(:workspace_tree, %{})
-            |> assign(:expanded_workspace_dirs, MapSet.new())
-            |> load_workspace_tree("")
-            |> ModelSelection.reload_workspace_models()
-            |> ModelSelection.reload_workspace_counts()
+            |> after_switch()
             |> RuntimeProjection.subscribe_session()
 
           {:error, reason} ->
@@ -309,12 +362,7 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
               |> assign(:show_add_project, false)
               |> assign(:show_file_browser, false)
               |> assign(:add_project_form, new_project_form())
-              |> ConversationState.sync_conv_state()
-              |> assign(:workspace_tree, %{})
-              |> assign(:expanded_workspace_dirs, MapSet.new())
-              |> load_workspace_tree("")
-              |> ModelSelection.reload_workspace_models()
-              |> ModelSelection.reload_workspace_counts()
+              |> after_switch()
               |> RuntimeProjection.subscribe_session()
 
             {:noreply, socket}
@@ -428,18 +476,40 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
     |> assign(:mobile_right_panel_open, mobile? or socket.assigns.mobile_right_panel_open)
   end
 
-  def enter_free_chat(socket) do
-    socket
-    |> assign(:chat_scope, :free)
-    |> assign(:right_panel_view, :artifacts)
-    |> assign(:right_panel_collapsed, true)
-    |> assign(:show_file_drawer, false)
-    |> assign(:mobile_right_panel_open, false)
-    |> ConversationState.sync_conv_state(reload?: true)
-    |> ModelSelection.reload_free_models()
-    |> CliSelection.restore_current()
-    |> assign(:skill_suggestions, [])
-    |> assign(:workspace_tree, %{})
+  def enter_free_chat(socket, opts \\ []) do
+    same_context? = same_workspace_context?(socket)
+
+    socket =
+      socket
+      |> assign(:chat_scope, :free)
+      |> assign(:right_panel_view, :artifacts)
+      |> assign(:right_panel_collapsed, true)
+      |> assign(:show_file_drawer, false)
+      |> assign(:mobile_right_panel_open, false)
+
+    socket =
+      if Keyword.get(opts, :defer_sync?, false) do
+        socket
+      else
+        ConversationState.sync_conv_state(socket, reload?: true)
+      end
+
+    socket =
+      if same_context? do
+        socket
+      else
+        socket
+        |> ModelSelection.reload_free_models()
+        |> assign(:skill_suggestions, [])
+        |> assign(:workspace_tree, %{})
+        |> mark_workspace_context_loaded()
+      end
+
+    if Keyword.get(opts, :defer_sync?, false) do
+      socket
+    else
+      CliSelection.restore_current(socket)
+    end
   end
 
   def toggle_workspace_group(socket, id) do
@@ -583,11 +653,14 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
     end
   end
 
-  def load_permission_mode_into_socket(socket) do
+  def load_permission_mode_into_socket(socket, conversation \\ nil) do
     permission_mode =
-      socket.assigns.current_conversation_id
-      |> Handbean.Permissions.ConversationMode.get()
-      |> then(fn mode -> if ConversationState.free_chat?(socket), do: :deny, else: mode end)
+      if ConversationState.free_chat?(socket) do
+        :deny
+      else
+        source = conversation || socket.assigns.current_conversation_id
+        Handbean.Permissions.ConversationMode.get(source)
+      end
 
     assign(socket, :permission_mode, permission_mode)
   end

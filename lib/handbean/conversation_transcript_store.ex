@@ -22,6 +22,10 @@ defmodule Handbean.ConversationTranscriptStore do
               {:ok, [{String.t(), entry()}]} | {:error, term()}
   @callback claim_workspace_command_response(String.t(), String.t(), String.t(), keyword()) ::
               {:ok, entry()} | {:error, term()}
+  @callback latest_pending_new_conversation_draft(String.t(), keyword()) ::
+              {:ok, entry() | nil} | {:error, term()}
+  @callback conversation_exchange_entries(String.t(), keyword()) ::
+              {:ok, [entry()]} | {:error, term()}
   @callback update(String.t(), String.t(), map(), keyword()) :: {:ok, entry()} | {:error, term()}
   @callback append_content(String.t(), String.t(), String.t(), String.t() | nil, keyword()) ::
               {:ok, %{id: String.t(), text_bytes: non_neg_integer()}} | {:error, term()}
@@ -34,7 +38,9 @@ defmodule Handbean.ConversationTranscriptStore do
                       append_many: 3,
                       interrupt_workspace_commands: 2,
                       pending_workspace_command_responses: 1,
-                      claim_workspace_command_response: 4
+                      claim_workspace_command_response: 4,
+                      latest_pending_new_conversation_draft: 2,
+                      conversation_exchange_entries: 2
 
   @doc "Load all transcript entries for a conversation."
   @spec list(String.t(), keyword()) :: {:ok, [entry()]} | {:error, term()}
@@ -113,6 +119,49 @@ defmodule Handbean.ConversationTranscriptStore do
          function_exported?(store, :claim_workspace_command_response, 4),
        do: store.claim_workspace_command_response(conversation_id, entry_id, attempt_id, opts),
        else: {:error, :unsupported}
+  end
+
+  @doc false
+  @spec latest_pending_new_conversation_draft(String.t(), keyword()) ::
+          {:ok, entry() | nil} | {:error, term()}
+  def latest_pending_new_conversation_draft(conversation_id, opts \\ [])
+      when is_binary(conversation_id) do
+    store = impl(opts)
+
+    if Code.ensure_loaded?(store) and
+         function_exported?(store, :latest_pending_new_conversation_draft, 2) do
+      store.latest_pending_new_conversation_draft(conversation_id, opts)
+    else
+      with {:ok, entries} <- list(conversation_id, opts) do
+        found =
+          entries
+          |> Enum.reverse()
+          |> Enum.find(fn entry ->
+            entry["source"] == "new_conversation_draft" and
+              entry["delivery_status"] == "pending" and
+              is_binary(entry["request_id"])
+          end)
+
+        {:ok, found}
+      end
+    end
+  end
+
+  @doc false
+  @spec conversation_exchange_entries(String.t(), keyword()) ::
+          {:ok, [entry()]} | {:error, term()}
+  def conversation_exchange_entries(conversation_id, opts \\ [])
+      when is_binary(conversation_id) do
+    store = impl(opts)
+
+    if Code.ensure_loaded?(store) and
+         function_exported?(store, :conversation_exchange_entries, 2) do
+      store.conversation_exchange_entries(conversation_id, opts)
+    else
+      with {:ok, entries} <- list(conversation_id, opts) do
+        {:ok, Enum.filter(entries, &(get_in(&1, ["origin", "kind"]) == "conversation"))}
+      end
+    end
   end
 
   @doc "Patch one transcript entry by id."

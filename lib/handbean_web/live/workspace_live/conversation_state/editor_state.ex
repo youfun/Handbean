@@ -141,10 +141,22 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState.EditorState do
   end
 
   defp normalize_stored(conversation, root) do
+    canonical_root =
+      case root do
+        r when is_binary(r) ->
+          case PathValidator.canonicalize(r) do
+            {:ok, canonical} -> canonical
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+
     files =
       (conversation_value(conversation, "editor_files", []) || [])
       |> Enum.flat_map(fn file ->
-        case normalize_stored_path(file_path_value(file), root) do
+        case normalize_stored_path(file_path_value(file), root, canonical_root) do
           {:ok, relative} -> [%{path: relative, name: relative}]
           _ -> []
         end
@@ -153,7 +165,11 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState.EditorState do
       |> Enum.take(20)
 
     active =
-      case normalize_stored_path(conversation_value(conversation, "active_file", nil), root) do
+      case normalize_stored_path(
+             conversation_value(conversation, "active_file", nil),
+             root,
+             canonical_root
+           ) do
         {:ok, relative} -> relative
         _ -> nil
       end
@@ -216,31 +232,53 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState.EditorState do
     end
   end
 
-  defp normalize_stored_path(path, root) when is_binary(path) do
-    if Path.type(path) == :relative do
-      with {:ok, relative} <- relative_path(path, root),
-           :ok <- PathValidator.reject_resolved(Path.expand(relative, root)) do
-        case Handbean.WorkspaceFiles.resolve(root, relative, :file) do
-          {:ok, _} -> {:ok, relative}
-          {:error, :enoent} -> {:ok, relative}
-          error -> error
-        end
+  defp normalize_stored_path(path, root, canonical_root)
+       when is_binary(path) and is_binary(root) and is_binary(canonical_root) do
+    if Path.type(path) == :relative and path != "" and not String.contains?(path, <<0>>) do
+      parts = path |> Path.split() |> Enum.reject(&(&1 in ["", "."]))
+
+      cond do
+        parts == [] or Enum.any?(parts, &(&1 == "..")) ->
+          {:error, :invalid_path}
+
+        true ->
+          relative = Path.join(parts)
+
+          case Handbean.WorkspaceFiles.resolve(canonical_root, relative, :file) do
+            {:ok, resolved} ->
+              if PathValidator.reject_sensitive(resolved) == :ok and
+                   PathValidator.reject_sensitive(Path.expand(relative, root)) == :ok do
+                {:ok, relative}
+              else
+                {:error, :invalid_path}
+              end
+
+            {:error, :enoent} ->
+              with {:ok, normalized} <- relative_path(relative, root),
+                   :ok <- PathValidator.reject_resolved(Path.expand(normalized, root)) do
+                {:ok, normalized}
+              end
+
+            error ->
+              error
+          end
       end
     else
       {:error, :invalid_path}
     end
   end
 
-  defp normalize_stored_path(_path, _root), do: {:error, :invalid_path}
+  defp normalize_stored_path(_path, _root, _canonical_root), do: {:error, :invalid_path}
 
   defp load_preview(nil, _workspace_root), do: nil
 
   defp load_preview(path, workspace_root)
        when is_binary(path) and is_binary(workspace_root) do
-    with {:ok, relative} <- resolve_file(path, workspace_root),
-         {:ok, preview} <- Handbean.WorkspaceFiles.preview(workspace_root, relative) do
+    with true <- path != "" and Path.type(path) == :relative,
+         {:ok, preview} <- Handbean.WorkspaceFiles.preview(workspace_root, path) do
       preview
     else
+      false -> {:error, error_text(:invalid_path)}
       {:error, reason} -> {:error, error_text(reason)}
     end
   end

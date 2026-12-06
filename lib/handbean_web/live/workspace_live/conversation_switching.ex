@@ -18,7 +18,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
 
   defdelegate sidebar_limit(limits, bucket), to: ListProjection
 
-  defp put_conversation(socket, conversation_id) do
+  defp put_conversation(socket, conversation_id, previous_scope) do
     token =
       if socket.assigns[:current_conversation_id] == conversation_id do
         socket.assigns[:browser_capture_token]
@@ -32,23 +32,37 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
       |> assign(:browser_capture_token, token)
 
     if changed? do
-      socket
-      |> Schedules.reset()
-      |> Schedules.reload()
+      if previous_scope == :workspace and socket.assigns[:chat_scope] == :workspace and
+           not Map.get(socket.assigns, :show_schedules, false) and
+           is_integer(socket.assigns[:schedule_count]) do
+        Schedules.reset_preserving_count(socket)
+      else
+        socket
+        |> Schedules.reset()
+        |> Schedules.reload()
+      end
     else
       socket
     end
   end
 
-  def assign_current(socket, ws, conversation_id) do
-    checkout_path = checkout_path_for_assignment(ws, conversation_id)
+  def assign_current(socket, ws, conversation_id, opts \\ []) do
+    conversation = Keyword.get(opts, :conversation)
+    previous_scope = socket.assigns[:chat_scope]
+    previous_root = socket.assigns[:workspace_root]
+
+    checkout_path =
+      checkout_path_for_assignment(ws, conversation_id, conversation, previous_root)
+
     socket = update_terminal_subscription(socket, ws["id"], checkout_path)
-    if is_binary(checkout_path), do: Handbean.Search.prewarm(checkout_path)
+
+    if is_binary(checkout_path) and checkout_path != previous_root,
+      do: Handbean.Search.prewarm(checkout_path)
 
     socket
     |> assign(:chat_scope, :workspace)
     |> assign(:current_workspace_id, ws["id"])
-    |> put_conversation(conversation_id)
+    |> put_conversation(conversation_id, previous_scope)
     |> assign(:conversation_menu_id, nil)
     |> assign(:rename_conversation, nil)
     |> assign(:workspace_path, ws["path"])
@@ -63,7 +77,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
     |> assign(:history_has_newer?, false)
     |> assign(:history_window, :latest)
     |> assign(:history_anchor_entry_id, nil)
-    |> SessionMemory.remember()
+    |> SessionMemory.remember(conversation)
   end
 
   defp update_terminal_subscription(socket, workspace_id, checkout_path) do
@@ -89,9 +103,23 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
 
   defp terminal_topic(_workspace_id, _checkout_path), do: nil
 
-  defp checkout_path_for_assignment(ws, nil), do: ws["default_checkout_path"]
+  defp checkout_path_for_assignment(ws, nil, _conversation, _previous_root),
+    do: ws["default_checkout_path"]
 
-  defp checkout_path_for_assignment(_ws, conversation_id) do
+  defp checkout_path_for_assignment(_ws, _conversation_id, %{} = conversation, previous_root) do
+    raw_path = ConversationState.conv_value(conversation, "checkout_path", nil)
+
+    if is_binary(raw_path) and raw_path == previous_root and File.dir?(raw_path) do
+      previous_root
+    else
+      case Handbean.ConversationStore.effective_checkout_path(conversation) do
+        {:ok, checkout_path} -> checkout_path
+        {:error, _reason} -> nil
+      end
+    end
+  end
+
+  defp checkout_path_for_assignment(_ws, conversation_id, _conversation, _previous_root) do
     case Handbean.ConversationStore.effective_checkout_path(conversation_id) do
       {:ok, checkout_path} -> checkout_path
       {:error, _reason} -> nil
@@ -99,29 +127,35 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
   end
 
   def select_workspace(socket, ws_id) do
-    {:ok, ws} = refreshed_workspace(ws_id)
-    Handbean.WorkspaceStore.touch(ws_id)
+    {:ok, ws, refreshed?} = workspace_for_switch(socket, ws_id)
+
+    if socket.assigns[:current_workspace_id] != ws_id and not refreshed?,
+      do: Handbean.WorkspaceStore.touch(ws_id)
 
     {socket, conv} = ensure_active_conversation(socket, ws_id)
-    socket = assign_current(socket, ws, ConversationState.conversation_id(conv))
+
+    socket =
+      assign_current(socket, ws, ConversationState.conversation_id(conv), conversation: conv)
+
     {socket, ConversationState.conversation_id(conv)}
   end
 
-  def select_conversation(socket, ws_id, conv_id) do
-    with {:ok, ws} <- refreshed_workspace(ws_id),
-         {:ok, conversation} <-
-           Handbean.ConversationStore.get(conv_id, include_timeline?: false),
+  def select_conversation(socket, ws_id, conv_id, opts \\ []) do
+    with {:ok, ws, refreshed?} <- workspace_for_switch(socket, ws_id),
+         {:ok, conversation} <- fetch_conversation_for_switch(conv_id, opts),
          true <- conversation["workspace_id"] == ws_id do
-      Handbean.WorkspaceStore.touch(ws_id)
-      {assign_current(socket, ws, conv_id), conv_id}
+      if socket.assigns[:current_workspace_id] != ws_id and not refreshed?,
+        do: Handbean.WorkspaceStore.touch(ws_id)
+
+      {assign_current(socket, ws, conv_id, conversation: conversation), conv_id}
     else
       _ -> {socket, nil}
     end
   end
 
-  def select_archived_conversation(socket, ws_id, conv_id) do
-    {:ok, ws} = refreshed_workspace(ws_id)
-    {assign_current(socket, ws, conv_id), conv_id}
+  def select_archived_conversation(socket, ws_id, conv_id, opts \\ []) do
+    {:ok, ws, _refreshed?} = workspace_for_switch(socket, ws_id)
+    {assign_current(socket, ws, conv_id, opts), conv_id}
   end
 
   def select_new_workspace_without_conversation(
@@ -462,17 +496,19 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
     {socket, ConversationState.conversation_id(conversation)}
   end
 
-  def select_free_conversation(socket, conv_id) do
-    {assign_free(socket, conv_id), conv_id}
+  def select_free_conversation(socket, conv_id, opts \\ []) do
+    {assign_free(socket, conv_id, opts), conv_id}
   end
 
-  def assign_free(socket, conversation_id) do
+  def assign_free(socket, conversation_id, opts \\ []) do
+    conversation = Keyword.get(opts, :conversation)
+    previous_scope = socket.assigns[:chat_scope]
     socket = update_terminal_subscription(socket, nil, nil)
 
     socket
     |> assign(:chat_scope, :free)
     |> assign(:current_workspace_id, nil)
-    |> put_conversation(conversation_id)
+    |> put_conversation(conversation_id, previous_scope)
     |> assign(:conversation_menu_id, nil)
     |> assign(:rename_conversation, nil)
     |> assign(:workspace_path, nil)
@@ -489,8 +525,51 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
     |> assign(:history_has_newer?, false)
     |> assign(:history_window, :latest)
     |> assign(:history_anchor_entry_id, nil)
-    |> SessionMemory.remember()
+    |> SessionMemory.remember(conversation)
   end
+
+  defp fetch_conversation_for_switch(conv_id, opts) do
+    case Keyword.get(opts, :conversation) do
+      %{"id" => ^conv_id} = conversation -> {:ok, conversation}
+      _ -> Handbean.ConversationStore.get(conv_id, include_timeline?: false)
+    end
+  end
+
+  defp workspace_for_switch(socket, workspace_id) do
+    ws =
+      Enum.find(socket.assigns[:workspaces] || [], &(&1["id"] == workspace_id)) ||
+        case Handbean.WorkspaceStore.get(workspace_id) do
+          {:ok, found} -> found
+          {:error, _reason} -> nil
+        end
+
+    case ws do
+      nil ->
+        {:error, :not_found}
+
+      workspace ->
+        if workspace_identity_may_have_changed?(workspace) do
+          case refreshed_workspace(workspace_id) do
+            {:ok, refreshed} -> {:ok, refreshed, true}
+            {:error, _reason} -> {:ok, workspace, false}
+          end
+        else
+          {:ok, workspace, false}
+        end
+    end
+  end
+
+  defp workspace_identity_may_have_changed?(%{"kind" => "directory"} = workspace) do
+    selected = workspace["default_checkout_path"] || workspace["path"]
+    is_binary(selected) and File.exists?(Path.join(selected, ".git"))
+  end
+
+  defp workspace_identity_may_have_changed?(%{"kind" => "git", "repo_key" => repo_key})
+       when is_binary(repo_key) do
+    not File.exists?(repo_key)
+  end
+
+  defp workspace_identity_may_have_changed?(_workspace), do: false
 
   defp refreshed_workspace(workspace_id) do
     case Handbean.WorkspaceStore.refresh_identity(workspace_id) do
@@ -654,7 +733,10 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
 
         socket
         |> assign(:conversations_by_workspace, Map.put(convs, bucket, updated_convs))
-        |> maybe_assign_channel_binding(updated_conv, conv_id)
+        |> maybe_assign_current_conversation(
+          Enum.find(updated_convs, &(ConversationState.conversation_id(&1) == conv_id)),
+          conv_id
+        )
         |> reload_conversation_stream()
 
       {:error, :not_found} ->
@@ -666,19 +748,34 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
       when is_binary(conv_id) and is_binary(title) and is_binary(source) do
     convs = socket.assigns.conversations_by_workspace
 
+    update_title = fn conv ->
+      conv
+      |> ConversationState.put_conversation_value("title", title)
+      |> ConversationState.put_conversation_value("title_source", source)
+    end
+
     updated =
       Map.new(convs, fn {bucket, list} ->
         {bucket,
          Enum.map(list, fn conv ->
            if ConversationState.conversation_id(conv) == conv_id do
-             conv
-             |> ConversationState.put_conversation_value("title", title)
-             |> ConversationState.put_conversation_value("title_source", source)
+             update_title.(conv)
            else
              conv
            end
          end)}
       end)
+
+    socket =
+      case socket.assigns[:current_conversation] do
+        %{} = current ->
+          if ConversationState.conversation_id(current) == conv_id,
+            do: assign(socket, :current_conversation, update_title.(current)),
+            else: socket
+
+        _ ->
+          socket
+      end
 
     socket
     |> assign(:conversations_by_workspace, updated)
@@ -691,10 +788,11 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
     end)
   end
 
-  defp maybe_assign_channel_binding(socket, conversation, conversation_id) do
+  defp maybe_assign_current_conversation(socket, conversation, conversation_id) do
     if socket.assigns.current_conversation_id == conversation_id do
-      assign(
-        socket,
+      socket
+      |> assign(:current_conversation, conversation)
+      |> assign(
         :channel_binding,
         ConversationState.conv_value(conversation, "channel_binding", nil)
       )

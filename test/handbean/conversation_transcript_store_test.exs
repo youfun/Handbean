@@ -386,4 +386,140 @@ defmodule Handbean.ConversationTranscriptStoreTest do
     assert {:error, :not_found} = ConversationTranscriptStore.append("missing", %{"id" => "x"})
     assert {:error, :not_found} = ConversationTranscriptStore.replace_all("missing", [])
   end
+
+  test "latest_pending_new_conversation_draft returns only the latest pending draft entry", %{
+    id: id
+  } do
+    assert {:ok, nil} = ConversationTranscriptStore.latest_pending_new_conversation_draft(id)
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "draft-accepted",
+               "content_type" => "user_msg",
+               "role" => "user",
+               "content" => "already accepted",
+               "source" => "new_conversation_draft",
+               "delivery_status" => "accepted",
+               "request_id" => "req-1"
+             })
+
+    assert {:ok, nil} = ConversationTranscriptStore.latest_pending_new_conversation_draft(id)
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "draft-pending-1",
+               "content_type" => "user_msg",
+               "role" => "user",
+               "content" => "first pending",
+               "source" => "new_conversation_draft",
+               "delivery_status" => "pending",
+               "request_id" => "req-2"
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "normal-user-msg",
+               "content_type" => "user_msg",
+               "role" => "user",
+               "content" => "normal message"
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "draft-pending-2",
+               "content_type" => "user_msg",
+               "role" => "user",
+               "content" => "latest pending",
+               "source" => "new_conversation_draft",
+               "delivery_status" => "pending",
+               "request_id" => "req-3"
+             })
+
+    assert {:ok, %{"id" => "draft-pending-2", "request_id" => "req-3"}} =
+             ConversationTranscriptStore.latest_pending_new_conversation_draft(id)
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.update(id, "draft-pending-2", %{
+               "delivery_status" => "accepted"
+             })
+
+    assert {:ok, %{"id" => "draft-pending-1", "request_id" => "req-2"}} =
+             ConversationTranscriptStore.latest_pending_new_conversation_draft(id)
+  end
+
+  test "pending draft reads enforce internal runtime authorization and conversation lifecycle" do
+    id = "internal-draft-#{System.unique_integer([:positive])}"
+    assert {:ok, _} = ConversationStore.create_free(id: id, visibility: "internal")
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "private-draft",
+               "content_type" => "user_msg",
+               "role" => "user",
+               "content" => "private draft content",
+               "source" => "new_conversation_draft",
+               "delivery_status" => "pending",
+               "request_id" => "private-request"
+             })
+
+    assert {:error, :not_found} =
+             ConversationTranscriptStore.latest_pending_new_conversation_draft(id)
+
+    {:ok, _} = Registry.register(Handbean.AgentRunRegistry, id, %{run_id: "draft-run"})
+    opts = [run_id: "draft-run", runner_pid: self()]
+
+    assert {:ok, %{"id" => "private-draft", "content" => "private draft content"}} =
+             ConversationTranscriptStore.latest_pending_new_conversation_draft(id, opts)
+
+    assert {:error, :not_found} =
+             ConversationTranscriptStore.latest_pending_new_conversation_draft(
+               id,
+               Keyword.put(opts, :run_id, "stale-run")
+             )
+
+    Task.async(fn ->
+      assert {:error, :not_found} =
+               ConversationTranscriptStore.latest_pending_new_conversation_draft(id, opts)
+    end)
+    |> Task.await()
+
+    Handbean.Repo.get!(Handbean.Storage.Conversation, id)
+    |> Ecto.Changeset.change(status: "pending_delete")
+    |> Handbean.Repo.update!()
+
+    for target <- [id, "missing-draft-conversation"] do
+      assert {:error, :not_found} =
+               ConversationTranscriptStore.latest_pending_new_conversation_draft(target, opts)
+    end
+  end
+
+  test "conversation_exchange_entries returns only conversation-origin entries in order", %{
+    id: id
+  } do
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "regular-1",
+               "content_type" => "user_msg",
+               "content" => "hi"
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "exchange-1",
+               "content_type" => "user_msg",
+               "content" => "from peer",
+               "origin" => %{"kind" => "conversation", "conversation_id" => "peer-1"}
+             })
+
+    assert {:ok, _} =
+             ConversationTranscriptStore.append(id, %{
+               "id" => "exchange-2",
+               "content_type" => "conversation_handoff",
+               "content" => "reply",
+               "origin" => %{"kind" => "conversation", "conversation_id" => "peer-1"}
+             })
+
+    assert {:ok, entries} = ConversationTranscriptStore.conversation_exchange_entries(id)
+    assert Enum.map(entries, & &1["id"]) == ["exchange-1", "exchange-2"]
+  end
 end

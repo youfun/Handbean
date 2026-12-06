@@ -119,6 +119,88 @@ defmodule HandbeanWeb.ConversationHandoffTest do
     assert Handbean.Agent.Runner.status(c.child) == {:error, :not_found}
   end
 
+  test "delivered internal subagent reports remain readable without opening the child", c do
+    {:ok, child} =
+      ConversationStore.create(c.ws,
+        visibility: "internal",
+        parent_conversation_id: c.parent,
+        title: "Private research context"
+      )
+
+    {:ok, _} =
+      ConversationTranscriptStore.append(child["id"], %{
+        "id" => "private-child-entry",
+        "role" => "assistant",
+        "content" => "Private child transcript must stay hidden"
+      })
+
+    entry = %{
+      "id" => "internal-result",
+      "role" => "user",
+      "content_type" => "user_msg",
+      "content" => "## Delivered research result\n\nThe upgrade is compatible.",
+      "origin" => %{
+        "kind" => "conversation",
+        "conversation_id" => child["id"],
+        "important" => true,
+        "automatic_report" => true,
+        "handoff_id" => "internal-research"
+      }
+    }
+
+    {:ok, _} = ConversationTranscriptStore.append(c.parent, entry)
+    {:ok, before_entries} = ConversationTranscriptStore.list(c.parent)
+    {:ok, view, _html} = live(c.conn, "/w/#{c.ws}/c/#{c.parent}")
+    card = element(view, "[data-conversation-handoff='internal-research']")
+    html = render(card)
+
+    assert html =~ "Subagent result"
+    assert html =~ "Delivered research result"
+    refute html =~ "Source unavailable"
+    refute html =~ "Private child transcript"
+    refute html =~ "Private research context"
+    refute has_element?(view, "[data-conversation-handoff='internal-research'] a")
+
+    assert {:error, :not_accessible} =
+             Handbean.Conversations.authorize(
+               %{conversation_id: c.parent, workspace_id: c.ws},
+               child["id"]
+             )
+
+    render_patch(view, "/w/#{c.ws}/c/#{c.child}")
+    render_patch(view, "/w/#{c.ws}/c/#{c.parent}")
+
+    assert render(element(view, "[data-conversation-handoff='internal-research']")) =~
+             "Delivered research result"
+
+    assert {:ok, ^before_entries} = ConversationTranscriptStore.list(c.parent)
+  end
+
+  test "an unrelated internal source does not gain report access through origin flags", c do
+    {:ok, child} =
+      ConversationStore.create(c.ws, visibility: "internal", parent_conversation_id: c.child)
+
+    html =
+      render_component(&HandbeanWeb.ConversationHandoff.card/1,
+        conversation_id: c.parent,
+        workspace_id: c.ws,
+        entry: %{
+          "id" => "unrelated-result",
+          "content" => "Unrelated private report",
+          "origin" => %{
+            "kind" => "conversation",
+            "conversation_id" => child["id"],
+            "important" => true,
+            "automatic_report" => true
+          }
+        }
+      )
+
+    assert html =~ "Source unavailable"
+    refute html =~ "Unrelated private report"
+    refute html =~ "Subagent result"
+  end
+
   test "switching conversations restores both collaboration permission and history pagination",
        c do
     {:ok, entries} = ConversationTranscriptStore.list(c.parent)

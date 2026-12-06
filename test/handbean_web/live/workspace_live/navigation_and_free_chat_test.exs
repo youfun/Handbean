@@ -1154,9 +1154,40 @@ defmodule HandbeanWeb.WorkspaceLive.NavigationAndFreeChatTest do
       assert renamed["title"] == "Mobile renamed"
     end
 
+    test "generated titles survive history synchronization without changing another chat", %{
+      conn: conn
+    } do
+      {:ok, conv} = Handbean.ConversationStore.create_free(title: "New chat")
+      {:ok, other} = Handbean.ConversationStore.create_free(title: "New chat")
+
+      for conversation <- [conv, other] do
+        assert {:ok, _} =
+                 Handbean.ConversationTranscriptStore.append(conversation["id"], %{
+                   "id" => "title-request",
+                   "role" => "user",
+                   "content_type" => "user_msg",
+                   "content" => "Summarize the project"
+                 })
+      end
+
+      {:ok, view, _html} = live(conn, "/c/#{conv["id"]}")
+
+      send(view.pid, {:conversation_title_ready, other["id"], "Other generated title"})
+      assert has_element?(view, "#free-conversation-#{other["id"]}", "Other generated title")
+      send(view.pid, {:conversation_title_ready, conv["id"], "Current generated title"})
+      assert has_element?(view, "#free-conversation-#{conv["id"]}", "Current generated title")
+
+      render_click(view, "return_to_latest_history")
+      render_click(view, "toggle_pin_conversation", %{"id" => other["id"]})
+
+      assert has_element?(view, "#free-conversation-#{conv["id"]}", "Current generated title")
+      assert has_element?(view, "#pinned-conversation-#{other["id"]}", "Other generated title")
+    end
+
     test "free chats can be renamed, archived, and restored", %{conn: conn} do
       isolate_conversation_home!()
       {:ok, conv} = Handbean.ConversationStore.create_free(title: "Free notes")
+      {:ok, other} = Handbean.ConversationStore.create_free(title: "Other notes")
 
       {:ok, view, _html} = live(conn, "/c/#{conv["id"]}")
 
@@ -1176,6 +1207,10 @@ defmodule HandbeanWeb.WorkspaceLive.NavigationAndFreeChatTest do
       {:ok, renamed} = Handbean.ConversationStore.get_metadata(conv["id"])
       assert renamed["title"] == "Renamed free"
       assert renamed["title_source"] == "manual"
+
+      render_click(view, "return_to_latest_history")
+      render_click(view, "toggle_pin_conversation", %{"id" => other["id"]})
+      assert has_element?(view, "#free-conversation-#{conv["id"]}", "Renamed free")
 
       view |> element("#conversation-menu-free-#{conv["id"]}") |> render_click()
       view |> element("#conversation-action-archive-free-#{conv["id"]}") |> render_click()

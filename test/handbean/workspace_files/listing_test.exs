@@ -61,4 +61,24 @@ defmodule Handbean.WorkspaceFiles.ListingTest do
     assert {:ok, nested} = WorkspaceFiles.list(root, "a_dir")
     assert Enum.map(nested.entries, & &1.relative_path) == ["a_dir/nested.txt"]
   end
+
+  test "filters sensitive files, nested sensitive directories, and symlinks to sensitive targets",
+       %{root: root} do
+    File.write!(Path.join(root, ".env"), "SECRET=1")
+    File.mkdir_p!(Path.join(root, ".ssh"))
+    File.mkdir_p!(Path.join(root, ".handbean/mcp-oauth"))
+    File.ln_s!(Path.join(root, ".env"), Path.join(root, "env-link.txt"))
+    File.ln_s!(Path.join(root, "a.txt"), Path.join(root, "safe-link.txt"))
+
+    assert {:ok, result} = WorkspaceFiles.list(root, "", show_hidden: true)
+    names = Enum.map(result.entries, & &1.name)
+
+    refute ".env" in names
+    refute ".ssh" in names
+    refute "env-link.txt" in names
+    assert "safe-link.txt" in names
+
+    assert {:ok, handbean_dir} = WorkspaceFiles.list(root, ".handbean", show_hidden: true)
+    refute Enum.any?(handbean_dir.entries, &(&1.name == "mcp-oauth"))
+  end
 end

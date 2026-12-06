@@ -129,12 +129,14 @@ defmodule Handbean.WorkspaceFiles do
 
     with {:ok, dir} <- resolve(workspace_root, relative_dir, :directory),
          {:ok, names} <- File.ls(dir),
-         {:ok, root} <- resolve(workspace_root, "", :directory) do
+         {:ok, root} <-
+           if(relative_dir == "", do: {:ok, dir}, else: resolve(workspace_root, "", :directory)) do
+      canonical_dir = Handbean.Security.PathValidator.resolve_symlink(dir)
+
       entries =
         names
         |> Enum.reject(&hidden?(&1, show_hidden))
-        |> Enum.filter(&Handbean.Security.PathValidator.allowed_result?(root, Path.join(dir, &1)))
-        |> Enum.flat_map(&entry(dir, &1, root))
+        |> Enum.flat_map(&listed_entry(dir, canonical_dir, &1, root))
         |> Enum.sort_by(&{&1.kind != :directory, String.downcase(&1.name)})
 
       {_skipped, remaining} = Enum.split(entries, offset)
@@ -346,21 +348,33 @@ defmodule Handbean.WorkspaceFiles do
   defp hidden?("." <> _, false), do: true
   defp hidden?(_, _), do: false
 
-  defp entry(dir, name, root) do
+  defp listed_entry(dir, canonical_dir, name, root) do
     path = Path.join(dir, name)
 
-    kind =
-      case File.lstat(path) do
-        {:ok, %File.Stat{type: :directory}} -> :directory
-        {:ok, %File.Stat{type: :regular}} -> :file
-        {:ok, %File.Stat{type: :symlink}} -> :symlink
-        _ -> nil
-      end
-
-    if kind do
-      [%{name: name, kind: kind, relative_path: relative_to(path, root)}]
-    else
+    if Handbean.Security.PathValidator.reject_sensitive(path) != :ok do
       []
+    else
+      case File.lstat(path) do
+        {:ok, %File.Stat{type: type}} when type in [:directory, :regular] ->
+          canonical_path = Path.join(canonical_dir, name)
+
+          if Handbean.Security.PathValidator.reject_sensitive(canonical_path) == :ok do
+            kind = if type == :directory, do: :directory, else: :file
+            [%{name: name, kind: kind, relative_path: relative_to(path, root)}]
+          else
+            []
+          end
+
+        {:ok, %File.Stat{type: :symlink}} ->
+          if Handbean.Security.PathValidator.reject_resolved(path) == :ok do
+            [%{name: name, kind: :symlink, relative_path: relative_to(path, root)}]
+          else
+            []
+          end
+
+        _ ->
+          []
+      end
     end
   end
 

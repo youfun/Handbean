@@ -29,6 +29,12 @@ defmodule HandbeanWeb.WorkspaceLive.Schedules do
 
   def reset(socket) do
     socket
+    |> reset_preserving_count()
+    |> Phoenix.Component.assign(:schedule_count, 0)
+  end
+
+  def reset_preserving_count(socket) do
+    socket
     |> Phoenix.Component.assign(:show_schedules, false)
     |> Phoenix.Component.assign(:schedule_request, "")
     |> Phoenix.Component.assign(:schedule_error, nil)
@@ -36,7 +42,6 @@ defmodule HandbeanWeb.WorkspaceLive.Schedules do
     |> Phoenix.Component.assign(:schedule_target_conversation_id, nil)
     |> Phoenix.Component.assign(:schedule_target_workspace_id, nil)
     |> Phoenix.Component.assign(:schedules, [])
-    |> Phoenix.Component.assign(:schedule_count, 0)
     |> Phoenix.Component.assign(:schedule_runs, %{})
     |> Phoenix.Component.assign(:schedule_views, %{})
     |> Phoenix.Component.assign(:schedule_conversation_titles, %{})
@@ -256,8 +261,7 @@ defmodule HandbeanWeb.WorkspaceLive.Schedules do
           <div>
             <h1>{gettext("定时任务")}</h1>
             <p>
-              {gettext("管理定时任务，点对话可以跳转")}
-              ·
+              {gettext("管理定时任务，点对话可以跳转")} ·
               <.workspace_picker
                 id="schedule-workspace"
                 workspaces={@workspaces}

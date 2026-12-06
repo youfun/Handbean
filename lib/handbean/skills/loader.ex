@@ -173,13 +173,19 @@ defmodule Handbean.Skills.Loader do
   defp validate_invocation(_, _), do: {:error, "Skill name changed; discover skills again"}
 
   defp do_load_from_dir(dir, source) do
-    with :ok <- validate_unlinked(dir),
-         {:ok, %{type: :directory}} <- File.lstat(dir),
+    case validate_unlinked(dir) do
+      :ok -> do_load_from_unlinked_dir(dir, source)
+      {:error, _} -> %LoadResult{}
+    end
+  end
+
+  defp do_load_from_unlinked_dir(dir, source) do
+    with {:ok, %{type: :directory}} <- File.lstat(dir),
          {:ok, entries} <- File.ls(dir) do
       if "SKILL.md" in entries do
         full_path = Path.join(dir, "SKILL.md")
 
-        case load_skill_file(full_path, source) do
+        case load_skill_file(full_path, source, unlinked_parent?: true) do
           {:ok, skill, diagnostics, _content} ->
             %LoadResult{skills: [skill], diagnostics: diagnostics}
 
@@ -193,7 +199,7 @@ defmodule Handbean.Skills.Loader do
           if String.starts_with?(entry, ".") || entry == "node_modules" do
             acc
           else
-            sub = do_load_from_dir(next, source)
+            sub = do_load_from_unlinked_dir(next, source)
             merge_result(acc, sub)
           end
         end)
@@ -203,8 +209,8 @@ defmodule Handbean.Skills.Loader do
     end
   end
 
-  defp load_skill_file(file_path, source) do
-    case read_content(file_path) do
+  defp load_skill_file(file_path, source, opts \\ []) do
+    case read_content(file_path, opts) do
       {:error, reason} ->
         {:error,
          [
@@ -239,8 +245,9 @@ defmodule Handbean.Skills.Loader do
     end
   end
 
-  defp read_content(path) do
-    with :ok <- validate_unlinked(path),
+  defp read_content(path, opts) do
+    with :ok <-
+           if(Keyword.get(opts, :unlinked_parent?, false), do: :ok, else: validate_unlinked(path)),
          {:ok, %{type: :regular, size: size, access: access, mode: mode}} <- File.lstat(path),
          true <- size <= @max_file_bytes,
          true <- access in [:read, :read_write] and Bitwise.band(mode, 0o444) != 0,

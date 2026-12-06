@@ -29,17 +29,18 @@ export const StreamingMarkdown = {
     this.applyingSource = false;
     this.lastRenderedState = null;
     this.widgetCommandRequests = new Map();
+    this.windowListenersAttached = false;
     this.resizeHandler = (event) => resizeHtmlPreview(this.target, event);
     this.widgetMessageHandler = (event) => handleWidgetMessage(this, event);
-    window.addEventListener("message", this.resizeHandler);
-    window.addEventListener("message", this.widgetMessageHandler);
     this.handleEvent?.("widget-command-result", (result) => handleWidgetCommandResult(this, result));
     this.controller = createSmoothMarkdownStream();
     this.unsubscribe = this.controller.subscribe(() => this.requestRender());
     this.applySource({ initial: true });
-    this.retryId = setTimeout(() => {
-      if (this.targetHasUnrenderedFallback()) this.applySource({ initial: true });
-    }, 0);
+    if (this.targetHasUnrenderedFallback()) {
+      this.retryId = setTimeout(() => {
+        if (this.targetHasUnrenderedFallback()) this.applySource({ initial: true });
+      }, 0);
+    }
 
     // Event delegation for copy buttons
     this.clickHandler = (e) => {
@@ -73,8 +74,7 @@ export const StreamingMarkdown = {
     if (this.controller) this.controller.destroy();
     disposeMermaidBlocks(this.target);
     this.el.removeEventListener("click", this.clickHandler);
-    window.removeEventListener("message", this.resizeHandler);
-    window.removeEventListener("message", this.widgetMessageHandler);
+    this.detachWindowMessageListeners();
     this.widgetCommandRequests?.clear();
     this.retryId = null;
     this.unsubscribe = null;
@@ -164,6 +164,7 @@ export const StreamingMarkdown = {
       diagrams: state.renderMermaid,
       widgetContext: widget
     });
+    this.syncWindowMessageListeners();
     this.lastRenderedState = state;
 
     if (state.streaming) {
@@ -177,6 +178,24 @@ export const StreamingMarkdown = {
   renderMermaid() {
     if (!this.target || this.readStreaming() || !this.readFinal()) return;
     renderMermaidBlocks(this.target);
+  },
+
+  syncWindowMessageListeners() {
+    const needsListeners = Boolean(this.target?.querySelector(".html-preview-frame"));
+    if (needsListeners && !this.windowListenersAttached) {
+      window.addEventListener("message", this.resizeHandler);
+      window.addEventListener("message", this.widgetMessageHandler);
+      this.windowListenersAttached = true;
+    } else if (!needsListeners && this.windowListenersAttached) {
+      this.detachWindowMessageListeners();
+    }
+  },
+
+  detachWindowMessageListeners() {
+    if (!this.windowListenersAttached) return;
+    window.removeEventListener("message", this.resizeHandler);
+    window.removeEventListener("message", this.widgetMessageHandler);
+    this.windowListenersAttached = false;
   },
 
   insertCursor() {

@@ -9,7 +9,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
     only: [conversation_menu: 1, run_indicator: 1]
 
   import HandbeanWeb.WorkspaceLive.SidebarHoverComponents,
-    only: [conversation_hover_card: 1, visible_hover_ids: 1, workspace_hover_card: 1]
+    only: [conversation_hover_card: 1, visible_hover_ids: 2, workspace_hover_card: 1]
 
   import HandbeanWeb.WorkspaceLive.ViewComponents
 
@@ -33,13 +33,50 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
   attr :sandbox_workspace?, :boolean, default: false
 
   def projects_sidebar(assigns) do
+    pinned = pinned_conversations(assigns.workspaces, assigns.conversations_by_workspace)
+    archived = archived_conversations(assigns.workspaces, assigns.conversations_by_workspace)
+
+    free_slice =
+      free_conversation_slice(
+        assigns.conversations_by_workspace,
+        sidebar_limit(assigns.sidebar_visible_limits, "free"),
+        assigns.current_conversation_id
+      )
+
+    workspace_slices =
+      Map.new(assigns.workspaces, fn ws ->
+        ws_id = ws["id"]
+
+        {ws_id,
+         workspace_conversation_slice(
+           assigns.conversations_by_workspace,
+           ws_id,
+           assigns.workspaces,
+           assigns.collapsed_thread_ids,
+           sidebar_limit(assigns.sidebar_visible_limits, ws_id),
+           assigns.current_conversation_id
+         )}
+      end)
+
+    visible_hover_ids =
+      visible_hover_ids(assigns,
+        pinned: pinned,
+        archived: archived,
+        free_slice: free_slice,
+        workspace_slices: workspace_slices
+      )
+
     assigns =
       assigns
       |> assign(
         :run_states,
         Map.new(assigns.runtime_tasks.tasks, &{&1.conversation_id, &1.status})
       )
-      |> assign(:visible_hover_ids, visible_hover_ids(assigns))
+      |> assign(:pinned_list, pinned)
+      |> assign(:archived_list, archived)
+      |> assign(:free_slice, free_slice)
+      |> assign(:workspace_slices, workspace_slices)
+      |> assign(:visible_hover_ids, visible_hover_ids)
 
     ~H"""
     <div
@@ -125,7 +162,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
           >{gettext("重试")}</button>
         </div>
         <div
-          :if={pinned_conversations(@workspaces, @conversations_by_workspace) != []}
+          :if={@pinned_list != []}
           id="pinned-conversations-group"
           class={[
             "pinned-group",
@@ -176,7 +213,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
               }
             >
               <span class="workspace-conv-count" title={gettext("会话数量")}>
-                {length(pinned_conversations(@workspaces, @conversations_by_workspace))}
+                {length(@pinned_list)}
               </span>
               <svg
                 class={[
@@ -201,7 +238,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
             class="conversations-list"
           >
             <div
-              :for={conv <- pinned_conversations(@workspaces, @conversations_by_workspace)}
+              :for={conv <- @pinned_list}
               id={"pinned-conversation-#{conv.id}"}
               class="conversation-row is-pinned"
               data-conversation-menu-row
@@ -330,19 +367,13 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
               </svg>
             </button>
           </div>
-          <% free_slice =
-            free_conversation_slice(
-              @conversations_by_workspace,
-              sidebar_limit(@sidebar_visible_limits, "free"),
-              @current_conversation_id
-            ) %>
           <div
             :if={not workspace_group_collapsed?(@collapsed_workspace_ids, "free")}
             id="free-conversations"
             class="conversations-list"
           >
             <div
-              :for={conv <- free_slice.rows}
+              :for={conv <- @free_slice.rows}
               id={"free-conversation-#{conv.id}"}
               class="conversation-row"
               data-conversation-menu-row
@@ -372,7 +403,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
               <.conversation_menu conv={conv} conversation_menu_id={@conversation_menu_id} />
             </div>
             <button
-              :if={free_slice.has_more?}
+              :if={@free_slice.has_more?}
               id="free-conversations-more"
               type="button"
               phx-click="show_more_conversations"
@@ -491,15 +522,7 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
             </button>
           </div>
 
-          <% workspace_slice =
-            workspace_conversation_slice(
-              @conversations_by_workspace,
-              ws["id"],
-              @workspaces,
-              @collapsed_thread_ids,
-              sidebar_limit(@sidebar_visible_limits, ws["id"]),
-              @current_conversation_id
-            ) %>
+          <% workspace_slice = Map.fetch!(@workspace_slices, ws["id"]) %>
           <div
             :if={not workspace_group_collapsed?(@collapsed_workspace_ids, ws["id"])}
             id={"workspace-conversations-#{ws["id"]}"}
@@ -669,14 +692,14 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarListComponents do
               aria-expanded={to_string(@show_archive)}
             >
               <span class="workspace-conv-count">
-                {length(archived_conversations(@workspaces, @conversations_by_workspace))}
+                {length(@archived_list)}
               </span>
             </button>
           </div>
 
           <div :if={@show_archive} class="conversations-list">
             <div
-              :for={conv <- archived_conversations(@workspaces, @conversations_by_workspace)}
+              :for={conv <- @archived_list}
               id={"archived-conversation-#{conv.id}"}
               class="conversation-row archived"
               data-conversation-menu-row

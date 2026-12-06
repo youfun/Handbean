@@ -31,10 +31,50 @@ export function createMarkdownIt(options = {}) {
 }
 
 export const defaultMarkdownIt = createMarkdownIt();
+const defaultMarkdownItLinkBlank = createMarkdownIt({ linkTargetBlank: true });
+const purifierCache = new WeakMap();
+const MAX_RENDER_CACHE_ENTRIES = 512;
+const MAX_CACHED_MARKDOWN_LENGTH = 64 * 1024;
+const renderCache = new Map();
 
 export function renderMarkdown(markdown, options = {}) {
-  const md = options.markdownItInstance || (options.linkTargetBlank ? createMarkdownIt(options) : defaultMarkdownIt);
-  const rawHtml = md.render(escapeUnsafeMarkdownUrls(String(markdown ?? "")));
+  const source = String(markdown ?? "");
+  const cacheable =
+    !options.markdownItInstance &&
+    !options.markdownIt &&
+    !options.sanitize &&
+    !options.window &&
+    source.length <= MAX_CACHED_MARKDOWN_LENGTH;
+
+  if (cacheable) {
+    const cacheKey = `${options.linkTargetBlank ? "1" : "0"}:${source}`;
+    const cached = renderCache.get(cacheKey);
+    if (cached !== undefined) {
+      renderCache.delete(cacheKey);
+      renderCache.set(cacheKey, cached);
+      return cached;
+    }
+
+    const sanitized = doRenderMarkdown(source, options);
+    renderCache.set(cacheKey, sanitized);
+    if (renderCache.size > MAX_RENDER_CACHE_ENTRIES) {
+      renderCache.delete(renderCache.keys().next().value);
+    }
+    return sanitized;
+  }
+
+  return doRenderMarkdown(source, options);
+}
+
+function doRenderMarkdown(source, options) {
+  const md =
+    options.markdownItInstance ||
+    (options.markdownIt
+      ? createMarkdownIt(options)
+      : options.linkTargetBlank
+        ? defaultMarkdownItLinkBlank
+        : defaultMarkdownIt);
+  const rawHtml = md.render(escapeUnsafeMarkdownUrls(source));
   const purifier = getPurifier(options.window);
 
   return purifier.sanitize(rawHtml, {
@@ -56,5 +96,10 @@ function getPurifier(explicitWindow) {
   if (!candidateWindow || !candidateWindow.document) {
     throw new Error("renderMarkdown requires a browser window/document or options.window");
   }
-  return createDOMPurify(candidateWindow);
+  let purifier = purifierCache.get(candidateWindow);
+  if (!purifier) {
+    purifier = createDOMPurify(candidateWindow);
+    purifierCache.set(candidateWindow, purifier);
+  }
+  return purifier;
 }

@@ -22,11 +22,10 @@ defmodule HandbeanWeb.ConversationHandoff do
       if target do
         [assigns.conversation_id, target_id]
         |> Enum.flat_map(fn id ->
-          case Handbean.ConversationTranscriptStore.list(id) do
+          case Handbean.ConversationTranscriptStore.conversation_exchange_entries(id) do
             {:ok, entries} ->
               Enum.filter(entries, fn e ->
-                get_in(e, ["origin", "kind"]) == "conversation" and
-                  get_in(e, ["origin", "conversation_id"]) in [assigns.conversation_id, target_id] and
+                get_in(e, ["origin", "conversation_id"]) in [assigns.conversation_id, target_id] and
                   association(e) == association(assigns.entry)
               end)
 
@@ -49,6 +48,10 @@ defmodule HandbeanWeb.ConversationHandoff do
     assigns =
       assigns
       |> assign(:target, target)
+      |> assign(
+        :subagent_report,
+        subagent_report?(origin, assigns.conversation_id, assigns.workspace_id)
+      )
       |> assign(:messages, messages)
       |> assign(:handoff_id, association(assigns.entry))
       |> assign(:important, origin["important"] == true)
@@ -61,7 +64,11 @@ defmodule HandbeanWeb.ConversationHandoff do
       data-conversation-access={@access_label}
     >
       <div class="flex flex-wrap items-center gap-2 text-xs opacity-80">
-        <span>↗ {if @important, do: "Conversation result", else: "Conversation handoff"}</span>
+        <span>↗ {cond do
+          @subagent_report -> "Subagent result"
+          @important -> "Conversation result"
+          true -> "Conversation handoff"
+        end}</span>
         <a
           :if={@target}
           class="underline font-medium"
@@ -69,10 +76,10 @@ defmodule HandbeanWeb.ConversationHandoff do
         >
           {String.slice(@target["title"] || "Conversation", 0, 200)}
         </a>
-        <span :if={!@target}>Source unavailable</span>
+        <span :if={!@target && !@subagent_report}>Source unavailable</span>
         <span :if={@entry["delivery_status"]}>{@entry["delivery_status"]} · not completion</span>
       </div>
-      <div :if={@important && @target} class="mt-2 break-words">
+      <div :if={@important && (@target || @subagent_report)} class="mt-2 break-words">
         <div
           id={"conversation-result-md-#{@entry["id"]}"}
           data-entry-id={@entry["id"]}
@@ -140,6 +147,31 @@ defmodule HandbeanWeb.ConversationHandoff do
     """
   end
 
+  # Internal children cannot be opened through ordinary conversation authorization.
+  # Their report is already in the parent's transcript; display only that delivered
+  # entry, never the child's title, history, or a link into its private conversation.
+  defp subagent_report?(
+         %{
+           "kind" => "conversation",
+           "important" => true,
+           "automatic_report" => true,
+           "conversation_id" => child_id
+         },
+         parent_id,
+         workspace_id
+       )
+       when is_binary(child_id) do
+    case Handbean.ConversationStore.get_metadata(child_id) do
+      {:ok, %{"visibility" => "internal", "workspace_id" => ^workspace_id} = child} ->
+        Handbean.ConversationStore.parent_conversation_id(child) == parent_id
+
+      _ ->
+        false
+    end
+  end
+
+  defp subagent_report?(_origin, _parent_id, _workspace_id), do: false
+
   # The label is the delegated child's access, whether this card is on the parent or the child.
   # The exchange itself stays a projection: expanding it never dispatches.
   defp access_label(viewer, target) do
@@ -190,18 +222,29 @@ defmodule HandbeanWeb.ConversationHandoff do
 
   def show?(entry, timeline) do
     origin = entry["origin"] || %{}
-    peer = entry["target"] || origin["conversation_id"]
     handoff? = entry["content_type"] == "conversation_handoff" or origin["kind"] == "conversation"
 
-    first =
-      Enum.find(timeline, fn item ->
-        (item["content_type"] == "conversation_handoff" or
-           get_in(item, ["origin", "kind"]) == "conversation") and
-          (item["target"] == peer or get_in(item, ["origin", "conversation_id"]) == peer) and
-          association(item) == association(entry)
-      end)
+    cond do
+      not handoff? ->
+        false
 
-    handoff? and (origin["important"] == true or is_nil(first) or first["id"] == entry["id"])
+      origin["important"] == true ->
+        true
+
+      true ->
+        peer = entry["target"] || origin["conversation_id"]
+        entry_assoc = association(entry)
+
+        first =
+          Enum.find(timeline, fn item ->
+            (item["content_type"] == "conversation_handoff" or
+               get_in(item, ["origin", "kind"]) == "conversation") and
+              (item["target"] == peer or get_in(item, ["origin", "conversation_id"]) == peer) and
+              association(item) == entry_assoc
+          end)
+
+        is_nil(first) or first["id"] == entry["id"]
+    end
   end
 
   # Older records have no task association: never guess one from the peer alone.

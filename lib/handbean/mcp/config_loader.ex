@@ -43,8 +43,7 @@ defmodule Handbean.MCP.ConfigLoader do
     user_path = user_config_path(opts)
 
     sources = build_sources(user_path, project)
-    {servers, diagnostics} = load_sources(sources)
-    {user_servers, _} = if user_path, do: load_one_source(:user, user_path), else: {%{}, []}
+    {servers, user_servers, diagnostics} = load_sources(sources)
     workspace_id = Keyword.get(opts, :workspace_id)
 
     active =
@@ -118,14 +117,15 @@ defmodule Handbean.MCP.ConfigLoader do
   # ---------------------------------------------------------------------------
 
   defp load_sources(sources) do
-    {servers, acc_diags} =
-      Enum.reduce(sources, {%{}, []}, fn {tag, path}, {acc_servers, acc_diags} ->
+    {servers, user_servers, acc_diags} =
+      Enum.reduce(sources, {%{}, %{}, []}, fn {tag, path}, {acc_servers, acc_user, acc_diags} ->
         {servers, diags} = load_one_source(tag, path)
         merged = Map.merge(acc_servers, servers)
-        {merged, [diags | acc_diags]}
+        next_user = if tag == @source_user, do: servers, else: acc_user
+        {merged, next_user, [diags | acc_diags]}
       end)
 
-    {servers, acc_diags |> Enum.reverse() |> List.flatten()}
+    {servers, user_servers, acc_diags |> Enum.reverse() |> List.flatten()}
   end
 
   defp load_one_source(_tag, path) do

@@ -59,9 +59,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationEvents do
 
         socket =
           socket
-          |> WorkspaceNavigation.after_switch()
-          |> RuntimeProjection.subscribe_session()
-          |> ConversationRouting.restore_session()
+          |> ConversationRouting.finish_workspace_switch()
           |> WorkspaceNavigation.close_mobile_sheets()
 
         {:noreply, push_patch(socket, to: "/w/#{ws_id}/c/#{conv_id}")}
@@ -104,16 +102,15 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationEvents do
   end
 
   def handle("select_conversation", %{"id" => conv_id, "ws_id" => ws_id}, socket) do
-    with {:ok, %{"workspace_id" => ^ws_id}} <-
+    with {:ok, %{"workspace_id" => ^ws_id} = conv} <-
            Handbean.ConversationStore.get(conv_id, include_timeline?: false),
          {:ok, socket} <- ConversationRouting.drop_composer_for_switch(socket, conv_id) do
-      {socket, _conv_id} = ConversationSwitching.select_conversation(socket, ws_id, conv_id)
+      {socket, _conv_id} =
+        ConversationSwitching.select_conversation(socket, ws_id, conv_id, conversation: conv)
 
       socket =
         socket
-        |> WorkspaceNavigation.after_switch()
-        |> RuntimeProjection.subscribe_session()
-        |> ConversationRouting.restore_session()
+        |> ConversationRouting.finish_workspace_switch(conversation: conv)
         |> WorkspaceNavigation.close_mobile_sheets()
 
       {:noreply, push_patch(socket, to: "/w/#{ws_id}/c/#{conv_id}")}
@@ -128,13 +125,12 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationEvents do
       if Handbean.ConversationStore.free?(conv) do
         case ConversationRouting.drop_composer_for_switch(socket, conv_id) do
           {:ok, socket} ->
-            {socket, _conv_id} = ConversationSwitching.select_free_conversation(socket, conv_id)
+            {socket, _conv_id} =
+              ConversationSwitching.select_free_conversation(socket, conv_id, conversation: conv)
 
             socket =
               socket
-              |> WorkspaceNavigation.enter_free_chat()
-              |> RuntimeProjection.subscribe_session()
-              |> ConversationRouting.restore_session()
+              |> ConversationRouting.finish_free_switch(conversation: conv)
               |> WorkspaceNavigation.close_mobile_sheets()
 
             {:noreply, push_patch(socket, to: "/c/#{conv_id}")}
@@ -149,13 +145,13 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationEvents do
              {:ok, %{"workspace_id" => ^ws_id}} <- {:ok, conv},
              {:ok, socket} <- ConversationRouting.drop_composer_for_switch(socket, conv_id) do
           {socket, _conv_id} =
-            ConversationSwitching.select_archived_conversation(socket, ws_id, conv_id)
+            ConversationSwitching.select_archived_conversation(socket, ws_id, conv_id,
+              conversation: conv
+            )
 
           socket =
             socket
-            |> WorkspaceNavigation.after_switch()
-            |> RuntimeProjection.subscribe_session()
-            |> ConversationRouting.restore_session()
+            |> ConversationRouting.finish_workspace_switch(conversation: conv)
             |> WorkspaceNavigation.close_mobile_sheets()
 
           {:noreply, push_patch(socket, to: "/w/#{ws_id}/c/#{conv_id}")}
@@ -531,13 +527,12 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationEvents do
     with {:ok, conv} <- Handbean.ConversationStore.get(conv_id, include_timeline?: false),
          true <- Handbean.ConversationStore.free?(conv),
          {:ok, socket} <- ConversationRouting.drop_composer_for_switch(socket, conv_id) do
-      {socket, _conv_id} = ConversationSwitching.select_free_conversation(socket, conv_id)
+      {socket, _conv_id} =
+        ConversationSwitching.select_free_conversation(socket, conv_id, conversation: conv)
 
       socket =
         socket
-        |> WorkspaceNavigation.enter_free_chat()
-        |> RuntimeProjection.subscribe_session()
-        |> ConversationRouting.restore_session()
+        |> ConversationRouting.finish_free_switch(conversation: conv)
         |> WorkspaceNavigation.close_mobile_sheets()
 
       {:noreply, push_patch(socket, to: "/c/#{conv_id}")}

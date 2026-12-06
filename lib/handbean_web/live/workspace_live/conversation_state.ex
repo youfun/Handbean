@@ -12,16 +12,26 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
   alias HandbeanWeb.WorkspaceLive.ModelSelection
 
   def sync_conv_state(socket, opts \\ []) do
-    conv =
-      if Keyword.get(opts, :reload?, false) do
-        load_current_conversation_from_store(socket) || current_conv_map(socket)
-      else
-        current_conv_map(socket)
+    {conv, fresh?} =
+      case Keyword.get(opts, :conversation) do
+        %{} = provided ->
+          {provided, Keyword.get(opts, :fresh?, true)}
+
+        _ ->
+          if Keyword.get(opts, :reload?, false) do
+            case load_current_conversation_from_store(socket) do
+              nil -> {current_conv_map(socket), false}
+              loaded -> {loaded, true}
+            end
+          else
+            {current_conv_map(socket), false}
+          end
       end
 
     socket
+    |> assign(:current_conversation, conv)
     |> maybe_replace_current_conversation(conv)
-    |> sync_conv_from(conv, opts)
+    |> sync_conv_from(conv, Keyword.put_new(opts, :fresh?, fresh?))
   end
 
   def sync_conv_from(socket, conv, opts \\ []) do
@@ -79,7 +89,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
 
     available_models = Map.get(socket.assigns, :available_models, [])
     selected_model = conversation_selected_model(socket, conv, available_models)
-    token_usage = load_conversation_token_usage(conv_id)
+    token_usage = token_usage_for_sync(conv, conv_id, opts)
     running_for_conversation? = running_for_conversation?(socket, conv_id)
     workspace_root = Map.get(socket.assigns, :workspace_root)
     {editor_files, active_file} = EditorState.normalize(socket, conv, workspace_root)
@@ -146,8 +156,20 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
         end
       end)
 
+    updated_current =
+      case socket.assigns[:current_conversation] do
+        %{} = current ->
+          if conversation_id(current) == conv_id,
+            do: merge_conversation_state(current, socket),
+            else: current
+
+        other ->
+          other
+      end
+
     socket =
       socket
+      |> assign(:current_conversation, updated_current)
       |> assign(:conversations_by_workspace, Map.put(convs, ws_id, updated))
 
     if Keyword.get(opts, :persist?, true), do: persist_current_conversation(socket)
@@ -165,8 +187,20 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
         if conversation_id(c) == conv_id, do: conv, else: c
       end)
 
+    updated_current =
+      case socket.assigns[:current_conversation] do
+        %{} = current ->
+          if conversation_id(current) == conv_id,
+            do: merge_conversation_state(current, socket),
+            else: current
+
+        other ->
+          other
+      end
+
     socket =
       socket
+      |> assign(:current_conversation, updated_current)
       |> assign(:conversations_by_workspace, Map.put(convs, ws_id, updated))
       |> ConversationSwitching.reload_conversation_stream()
 
@@ -192,6 +226,22 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
 
   def current_conv_map(socket) do
     conv_id = socket.assigns.current_conversation_id
+
+    case socket.assigns[:current_conversation] do
+      %{} = cached when is_binary(conv_id) ->
+        if conversation_id(cached) == conv_id and
+             conv_value(cached, "editor_files", :not_loaded) != :not_loaded do
+          cached
+        else
+          lookup_conv_map(socket, conv_id)
+        end
+
+      _ ->
+        lookup_conv_map(socket, conv_id)
+    end
+  end
+
+  defp lookup_conv_map(socket, conv_id) do
     ws_id = conversation_bucket(socket)
     convs = Map.get(socket.assigns.conversations_by_workspace, ws_id, [])
 
@@ -261,18 +311,36 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
     convs = socket.assigns.conversations_by_workspace
     current_convs = Map.get(convs, ws_id, [])
 
-    updated =
-      if Enum.any?(current_convs, &(conversation_id(&1) == conv_id)) do
-        Enum.map(current_convs, fn existing ->
-          if conversation_id(existing) == conv_id,
-            do: preserve_sidebar_sort_key(conv, existing),
-            else: existing
-        end)
-      else
-        current_convs ++ [conv]
-      end
+    case Enum.find(current_convs, &(conversation_id(&1) == conv_id)) do
+      nil ->
+        assign(
+          socket,
+          :conversations_by_workspace,
+          Map.put(convs, ws_id, current_convs ++ [conv])
+        )
 
-    assign(socket, :conversations_by_workspace, Map.put(convs, ws_id, updated))
+      existing ->
+        if sidebar_summary_equal?(existing, conv) do
+          socket
+        else
+          updated =
+            Enum.map(current_convs, fn item ->
+              if conversation_id(item) == conv_id,
+                do: preserve_sidebar_sort_key(conv, item),
+                else: item
+            end)
+
+          assign(socket, :conversations_by_workspace, Map.put(convs, ws_id, updated))
+        end
+    end
+  end
+
+  @sidebar_summary_keys ~w(title title_source archived_at pinned_at channel_binding parent_conversation_id checkout_path scope workspace_id)
+
+  defp sidebar_summary_equal?(existing, incoming) do
+    Enum.all?(@sidebar_summary_keys, fn key ->
+      conv_value(existing, key, nil) == conv_value(incoming, key, nil)
+    end)
   end
 
   # Selecting a chat reloads its metadata. Keep the sidebar timestamps so a
@@ -464,12 +532,20 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
   def refresh_file_preview(socket, root, force? \\ false),
     do: EditorState.refresh_preview(socket, root, force?)
 
-  defp conversation_selected_model(_socket, conv, available) do
+  defp conversation_selected_model(socket, conv, available) do
     pinned_model = collaboration_model(conv)
     stored_model = conv_value(conv, "selected_model", nil)
 
+    free_default =
+      if free_chat?(socket) do
+        case socket.assigns[:effective_settings] do
+          %{default_model: model} when is_binary(model) -> model
+          _ -> nil
+        end
+      end
+
     selected_model =
-      Enum.find([pinned_model, stored_model], fn model ->
+      Enum.find([pinned_model, stored_model, free_default], fn model ->
         is_binary(model) and Enum.any?(available, &(&1.id == model))
       end)
 
@@ -521,10 +597,36 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
     end
   end
 
+  defp token_usage_for_sync(conv, conv_id, opts) do
+    if Keyword.get(opts, :fresh?, false) do
+      case conv_value(conv, "token_usage", nil) do
+        %{} = usage when map_size(usage) > 0 ->
+          %{
+            input_tokens: Map.get(usage, "input_tokens", 0),
+            output_tokens: Map.get(usage, "output_tokens", 0),
+            cache_read_tokens: Map.get(usage, "cache_read_tokens", 0),
+            cache_write_tokens: Map.get(usage, "cache_write_tokens", 0),
+            total_input_tokens: Map.get(usage, "total_input_tokens", 0),
+            usage_incomplete: Map.get(usage, "unknown", false) == true
+          }
+
+        _ ->
+          load_conversation_token_usage(conv_id)
+      end
+    else
+      load_conversation_token_usage(conv_id)
+    end
+  end
+
   defp load_effective_settings(socket, opts) do
-    case Keyword.get(opts, :load_effective_settings) do
-      fun when is_function(fun, 1) -> fun.(socket)
-      _ -> ModelSelection.load_effective_settings(socket)
+    if Keyword.get(opts, :skip_effective_settings?, false) and
+         not is_nil(socket.assigns[:effective_settings]) do
+      socket
+    else
+      case Keyword.get(opts, :load_effective_settings) do
+        fun when is_function(fun, 1) -> fun.(socket)
+        _ -> ModelSelection.load_effective_settings(socket)
+      end
     end
   end
 

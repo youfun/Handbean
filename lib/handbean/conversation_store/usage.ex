@@ -10,9 +10,7 @@ defmodule Handbean.ConversationStore.Usage do
 
   def get_token_usage(conversation_id)
       when is_binary(conversation_id) and conversation_id != "" do
-    if conversation_exists?(conversation_id),
-      do: {:ok, aggregate(conversation_id)},
-      else: {:error, :not_found}
+    aggregate_for_active(conversation_id, nil)
   end
 
   def get_token_usage(_conversation_id), do: {:ok, empty_token_usage()}
@@ -20,9 +18,7 @@ defmodule Handbean.ConversationStore.Usage do
   def get_token_usage_excluding_run(conversation_id, run_id)
       when is_binary(conversation_id) and conversation_id != "" and is_binary(run_id) and
              run_id != "" do
-    if conversation_exists?(conversation_id),
-      do: {:ok, aggregate(conversation_id, run_id)},
-      else: {:error, :not_found}
+    aggregate_for_active(conversation_id, run_id)
   end
 
   def get_token_usage_excluding_run(conversation_id, _run_id),
@@ -216,14 +212,56 @@ defmodule Handbean.ConversationStore.Usage do
     }
   end
 
-  defp aggregate(conversation_id, excluded_run_id \\ nil) do
-    parent =
-      conversation_id
-      |> rows("parent")
-      |> Enum.reject(&(&1.run_id == excluded_run_id))
+  defp aggregate_for_active(conversation_id, excluded_run_id) do
+    query =
+      if is_binary(excluded_run_id) do
+        from c in Conversation,
+          left_join: u in ConversationRunUsage,
+          on:
+            u.conversation_id == c.id and
+              (u.source == "unkeyed" or
+                 (u.source == "parent" and u.run_id != ^excluded_run_id)),
+          where: c.id == ^conversation_id and c.status == "active",
+          group_by: c.id,
+          select: %{
+            input_tokens: coalesce(sum(u.input_tokens), 0),
+            output_tokens: coalesce(sum(u.output_tokens), 0),
+            cache_read_tokens: coalesce(sum(u.cache_read_tokens), 0),
+            cache_write_tokens: coalesce(sum(u.cache_write_tokens), 0),
+            total_input_tokens: coalesce(sum(u.total_input_tokens), 0),
+            usage_incomplete: max(u.usage_incomplete)
+          }
+      else
+        from c in Conversation,
+          left_join: u in ConversationRunUsage,
+          on: u.conversation_id == c.id and u.source in ["parent", "unkeyed"],
+          where: c.id == ^conversation_id and c.status == "active",
+          group_by: c.id,
+          select: %{
+            input_tokens: coalesce(sum(u.input_tokens), 0),
+            output_tokens: coalesce(sum(u.output_tokens), 0),
+            cache_read_tokens: coalesce(sum(u.cache_read_tokens), 0),
+            cache_write_tokens: coalesce(sum(u.cache_write_tokens), 0),
+            total_input_tokens: coalesce(sum(u.total_input_tokens), 0),
+            usage_incomplete: max(u.usage_incomplete)
+          }
+      end
 
-    (parent ++ rows(conversation_id, "unkeyed"))
-    |> Enum.reduce(empty_token_usage(), &sum/2)
+    case Repo.one(query) do
+      nil ->
+        {:error, :not_found}
+
+      row ->
+        {:ok,
+         %{
+           input_tokens: row.input_tokens,
+           output_tokens: row.output_tokens,
+           cache_read_tokens: row.cache_read_tokens,
+           cache_write_tokens: row.cache_write_tokens,
+           total_input_tokens: row.total_input_tokens,
+           usage_incomplete: row.usage_incomplete in [true, 1]
+         }}
+    end
   end
 
   defp sum(row, acc) do

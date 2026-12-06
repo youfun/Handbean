@@ -360,11 +360,38 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
     end
   end
 
+  def load_workspace_available_models(socket) do
+    workspace_root =
+      case socket.assigns[:workspace_path] do
+        path when is_binary(path) and path != "" ->
+          path
+
+        _ ->
+          case Handbean.WorkspaceStore.get(socket.assigns.current_workspace_id) do
+            {:ok, ws} -> ws["path"]
+            {:error, _} -> Handbean.Workspace.root()
+          end
+      end
+
+    available =
+      Handbean.Agent.ModelConfig.available_models_for_workspace(workspace_root,
+        checkout_path: ConversationState.current_checkout_path(socket)
+      )
+
+    assign(socket, :available_models, available)
+  end
+
   def reload_workspace_models_for_path(socket) do
     workspace_root =
-      case Handbean.WorkspaceStore.get(socket.assigns.current_workspace_id) do
-        {:ok, ws} -> ws["path"]
-        {:error, _} -> Handbean.Workspace.root()
+      case socket.assigns[:workspace_path] do
+        path when is_binary(path) and path != "" ->
+          path
+
+        _ ->
+          case Handbean.WorkspaceStore.get(socket.assigns.current_workspace_id) do
+            {:ok, ws} -> ws["path"]
+            {:error, _} -> Handbean.Workspace.root()
+          end
       end
 
     available =
@@ -389,15 +416,15 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
     |> maybe_sync_selected_model_to_conversation()
   end
 
-  def reload_workspace_counts(socket) do
+  def reload_workspace_counts(socket, opts \\ []) do
     if ConversationState.free_chat?(socket) do
       assign(socket, :mcp_count, 0) |> assign(:skills_count, 0)
     else
-      reload_workspace_counts_for_path(socket)
+      reload_workspace_counts_for_path(socket, opts)
     end
   end
 
-  def reload_workspace_counts_for_path(socket) do
+  def reload_workspace_counts_for_path(socket, opts \\ []) do
     workspace_root = ConversationState.current_workspace_path(socket)
     checkout_root = ConversationState.current_checkout_path(socket)
 
@@ -407,9 +434,15 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
       end
 
     skills_count =
-      if is_binary(checkout_root),
-        do: length(Handbean.Skills.Loader.load(workspace: checkout_root).skills),
-        else: 0
+      case Keyword.fetch(opts, :skills_count) do
+        {:ok, count} when is_integer(count) ->
+          count
+
+        :error ->
+          if is_binary(checkout_root),
+            do: length(Handbean.Skills.Loader.load(workspace: checkout_root).skills),
+            else: 0
+      end
 
     socket
     |> assign(:mcp_count, mcp_count)

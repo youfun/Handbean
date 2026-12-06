@@ -63,6 +63,75 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceManagementTest do
                HandbeanWeb.Gettext.lgettext("zh_CN", "default", "Choose a checkout", %{})
     end
 
+    for entrypoint <- [:add, :import] do
+      @tag workspace_entrypoint: entrypoint
+      test "returning to a workspace after #{entrypoint} restores its files and model choices", %{
+        conn: conn,
+        ws_dir: ws_dir,
+        home_dir: home_dir,
+        workspace_entrypoint: entrypoint
+      } do
+        configure_test_models!()
+        project_dir = Path.join(home_dir, "other-project")
+
+        for {root, provider, model, filename} <- [
+              {ws_dir, "stepfun", "step-router-v1", "original-only.txt"},
+              {project_dir, "sui2api", "gpt-5.5", "added-only.txt"}
+            ] do
+          settings_path = Handbean.WorkspaceSettings.path(root)
+          File.mkdir_p!(Path.dirname(settings_path))
+          File.write!(Path.join(root, filename), filename)
+
+          File.write!(
+            settings_path,
+            Handbean.JSON.encode!(%{
+              "models" => %{"allow" => %{"providers" => %{provider => %{"models" => [model]}}}}
+            })
+          )
+        end
+
+        {:ok, workspace} = Handbean.WorkspaceStore.ensure_default!()
+
+        {:ok, conversation} =
+          Handbean.ConversationStore.create(workspace["id"],
+            title: "Original workspace chat",
+            selected_model: "stepfun/step-router-v1"
+          )
+
+        {:ok, view, _html} = live(conn, "/w/#{workspace["id"]}/c/#{conversation["id"]}")
+        assert has_element?(view, "#workspace-files [role='treeitem']", "original-only.txt")
+
+        case entrypoint do
+          :add ->
+            render_click(view, "open_add_project")
+            render_keyup(view, "update_add_path", %{"value" => project_dir})
+            render_click(view, "confirm_add_project")
+
+          :import ->
+            send(view.pid, {:workspace_imported, %{path: project_dir, name: "Imported project"}})
+        end
+
+        assert has_element?(view, "#workspace-files [role='treeitem']", "added-only.txt")
+        assert has_element?(view, "#model-picker option[value='sui2api/gpt-5.5']")
+        refute has_element?(view, "#model-picker option[value='stepfun/step-router-v1']")
+
+        render_click(view, "select_conversation", %{
+          "id" => conversation["id"],
+          "ws_id" => workspace["id"]
+        })
+
+        assert has_element?(view, "#workspace-files [role='treeitem']", "original-only.txt")
+        refute has_element?(view, "#workspace-files [role='treeitem']", "added-only.txt")
+
+        assert has_element?(
+                 view,
+                 "#model-picker option[value='stepfun/step-router-v1'][selected]"
+               )
+
+        refute has_element?(view, "#model-picker option[value='sui2api/gpt-5.5']")
+      end
+    end
+
     test "adding two linked checkouts creates one workspace with checkout-bound conversations", %{
       conn: conn
     } do

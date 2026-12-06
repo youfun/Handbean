@@ -43,7 +43,11 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
   @high_freq_events [:message_delta, :thinking_delta]
 
   def apply(socket, event), do: handle_current_agent_event(event, socket)
-  def restore_active_session(socket), do: restore_active_session_snapshot(socket)
+
+  def restore_active_session(socket, opts \\ []),
+    do: restore_active_session_snapshot(socket, opts)
+
+  def restore_or_sync_session(socket, opts \\ []), do: do_restore_or_sync_session(socket, opts)
   def subscribe_session(socket), do: subscribe_to_session(socket)
   def subscribe_tasks(socket), do: subscribe_to_runtime_tasks(socket)
   def mark_cancelled(socket), do: mark_run_cancelled(socket)
@@ -743,12 +747,40 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
 
   defp seal_tool_work(socket), do: Timeline.seal_tool_work(socket)
 
-  def restore_active_session_snapshot(socket) do
+  def do_restore_or_sync_session(socket, opts) do
+    conv_id = socket.assigns.current_conversation_id
+    state_opts = Keyword.get(opts, :state_opts, [])
+
+    sync_opts =
+      state_opts
+      |> Keyword.put(:reload?, true)
+      |> maybe_put_opt(:conversation, Keyword.get(opts, :conversation))
+      |> maybe_put_opt(:skip_effective_settings?, Keyword.get(opts, :skip_effective_settings?))
+
+    if is_binary(conv_id) and Handbean.PubSub.Session.whereis(conv_id) do
+      restore_active_session_snapshot(
+        socket,
+        Keyword.merge(opts, history_count: 100, sync_opts: sync_opts)
+      )
+    else
+      socket
+      |> ConversationState.sync_conv_state(sync_opts)
+      |> assign(:pending_approval, nil)
+      |> CliSelection.restore_current()
+    end
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  def restore_active_session_snapshot(socket, opts \\ []) do
     conv_id = socket.assigns.current_conversation_id
 
     if is_binary(conv_id) do
+      history_count = Keyword.get(opts, :history_count, length(socket.assigns.timeline))
+
       with {:ok, %{snapshot: snapshot, history: history}} <-
-             Projection.recover(conv_id, length(socket.assigns.timeline)) do
+             Projection.recover(conv_id, history_count) do
         meta = snapshot.meta
         pid = meta[:agent_pid]
         running? = meta[:running?] == true and is_pid(pid) and Process.alive?(pid)
@@ -763,12 +795,14 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
             )
           )
 
+        sync_opts =
+          opts
+          |> Keyword.get(:sync_opts, reload?: true)
+          |> Keyword.put(:force_transcript?, true)
+          |> Keyword.put(:transcript_page, history)
+
         socket =
-          HandbeanWeb.WorkspaceLive.ConversationState.sync_conv_state(socket,
-            reload?: true,
-            force_transcript?: true,
-            transcript_page: history
-          )
+          HandbeanWeb.WorkspaceLive.ConversationState.sync_conv_state(socket, sync_opts)
 
         socket =
           socket
@@ -778,7 +812,11 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
           |> assign(:running_conversation_id, if(running?, do: conv_id))
           |> assign(:pending_approval, nil)
           |> assign(:tools_active, %{})
-          |> reconcile_recovered_usage(meta[:run_id], running?)
+          |> maybe_reconcile_recovered_usage(
+            meta[:run_id],
+            running?,
+            Keyword.has_key?(sync_opts, :conversation)
+          )
           |> assign(
             :current_assistant_entry_id,
             streaming_assistant_message_id(socket.assigns.timeline, meta[:run_id])
@@ -813,6 +851,28 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
     else
       socket
     end
+  end
+
+  defp maybe_reconcile_recovered_usage(socket, run_id, true, _has_fresh_conv?) do
+    reconcile_recovered_usage(socket, run_id, true)
+  end
+
+  defp maybe_reconcile_recovered_usage(socket, _run_id, false, true) do
+    usage =
+      Map.take(socket.assigns.status_info, [
+        :input_tokens,
+        :output_tokens,
+        :cache_read_tokens,
+        :cache_write_tokens,
+        :total_input_tokens,
+        :usage_incomplete
+      ])
+
+    assign_run_usage_baseline(socket, nil, usage)
+  end
+
+  defp maybe_reconcile_recovered_usage(socket, run_id, false, false) do
+    reconcile_recovered_usage(socket, run_id, false)
   end
 
   @doc false

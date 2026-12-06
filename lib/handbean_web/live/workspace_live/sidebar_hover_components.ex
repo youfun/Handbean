@@ -70,35 +70,45 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarHoverComponents do
     """
   end
 
-  def visible_hover_ids(assigns) do
+  def visible_hover_ids(assigns, precomputed \\ []) do
     free_ids =
       if workspace_group_collapsed?(assigns.collapsed_workspace_ids, "free") do
         []
       else
-        assigns.conversations_by_workspace
-        |> free_conversation_slice(
-          sidebar_limit(assigns.sidebar_visible_limits, "free"),
-          assigns.current_conversation_id
-        )
-        |> Map.fetch!(:rows)
-        |> Enum.map(& &1.id)
+        free_slice =
+          Keyword.get_lazy(precomputed, :free_slice, fn ->
+            free_conversation_slice(
+              assigns.conversations_by_workspace,
+              sidebar_limit(assigns.sidebar_visible_limits, "free"),
+              assigns.current_conversation_id
+            )
+          end)
+
+        Enum.map(free_slice.rows, & &1.id)
       end
+
+    workspace_slices = Keyword.get(precomputed, :workspace_slices)
 
     workspace_ids =
       Enum.flat_map(assigns.workspaces, fn workspace ->
         if workspace_group_collapsed?(assigns.collapsed_workspace_ids, workspace["id"]) do
           []
         else
-          assigns.conversations_by_workspace
-          |> workspace_conversation_slice(
-            workspace["id"],
-            assigns.workspaces,
-            assigns.collapsed_thread_ids,
-            sidebar_limit(assigns.sidebar_visible_limits, workspace["id"]),
-            assigns.current_conversation_id
-          )
-          |> Map.fetch!(:rows)
-          |> Enum.map(& &1.id)
+          slice =
+            if is_map(workspace_slices) do
+              Map.fetch!(workspace_slices, workspace["id"])
+            else
+              workspace_conversation_slice(
+                assigns.conversations_by_workspace,
+                workspace["id"],
+                assigns.workspaces,
+                assigns.collapsed_thread_ids,
+                sidebar_limit(assigns.sidebar_visible_limits, workspace["id"]),
+                assigns.current_conversation_id
+              )
+            end
+
+          Enum.map(slice.rows, & &1.id)
         end
       end)
 
@@ -106,16 +116,22 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarHoverComponents do
       if workspace_group_collapsed?(assigns.collapsed_workspace_ids, "pinned") do
         []
       else
-        assigns.workspaces
-        |> pinned_conversations(assigns.conversations_by_workspace)
-        |> Enum.map(& &1.id)
+        pinned =
+          Keyword.get_lazy(precomputed, :pinned, fn ->
+            pinned_conversations(assigns.workspaces, assigns.conversations_by_workspace)
+          end)
+
+        Enum.map(pinned, & &1.id)
       end
 
     archived_ids =
       if assigns.show_archive do
-        assigns.workspaces
-        |> archived_conversations(assigns.conversations_by_workspace)
-        |> Enum.map(& &1.id)
+        archived =
+          Keyword.get_lazy(precomputed, :archived, fn ->
+            archived_conversations(assigns.workspaces, assigns.conversations_by_workspace)
+          end)
+
+        Enum.map(archived, & &1.id)
       else
         []
       end
@@ -232,19 +248,38 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarHoverComponents do
   end
 
   defp hover_contexts(conversations_by_workspace, visible_ids) do
-    conversations_by_workspace
-    |> Map.values()
-    |> List.flatten()
-    |> Enum.filter(fn conversation ->
-      MapSet.member?(visible_ids, ConversationState.conversation_id(conversation))
-    end)
-    |> Enum.map(fn conversation ->
-      {ConversationState.conversation_id(conversation),
-       ConversationSwitching.hover_context(conversation)}
-    end)
-    |> Enum.filter(fn {id, meta} ->
-      is_binary(id) and (meta.folder || meta.branch || meta.path)
-    end)
+    {contexts, _cache} =
+      conversations_by_workspace
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.reduce({[], %{}}, fn conversation, {acc, path_cache} ->
+        id = ConversationState.conversation_id(conversation)
+
+        if is_binary(id) and MapSet.member?(visible_ids, id) do
+          path = ConversationState.conv_value(conversation, "checkout_path", nil)
+
+          {meta, path_cache} =
+            case Map.fetch(path_cache, path) do
+              {:ok, cached} ->
+                {cached, path_cache}
+
+              :error ->
+                computed = ConversationSwitching.hover_context(conversation)
+                {computed, Map.put(path_cache, path, computed)}
+            end
+
+          if meta.folder || meta.branch || meta.path do
+            {[{id, meta} | acc], path_cache}
+          else
+            {acc, path_cache}
+          end
+        else
+          {acc, path_cache}
+        end
+      end)
+
+    contexts
+    |> Enum.reverse()
     |> Enum.uniq_by(&elem(&1, 0))
   end
 end

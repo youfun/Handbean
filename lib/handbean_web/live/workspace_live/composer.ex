@@ -356,17 +356,26 @@ defmodule HandbeanWeb.WorkspaceLive.Composer do
   def restore_draft(socket, _), do: socket
 
   def assign_pending(socket, pending) do
+    current_timeline = socket.assigns.timeline || []
+    previous_pending = Map.get(socket.assigns, :pending_messages)
+
     timeline =
       if Map.get(socket.assigns, :history_window) == :around do
-        socket.assigns.timeline || []
+        current_timeline
       else
-        Handbean.Agent.PendingMessages.pin_pending(socket.assigns.timeline || [], pending || %{})
+        Handbean.Agent.PendingMessages.pin_pending(current_timeline, pending || %{})
       end
 
-    socket
-    |> assign(:pending_messages, pending)
-    |> assign(:timeline, timeline)
-    |> stream(:timeline, timeline, reset: true)
+    socket =
+      socket
+      |> assign(:pending_messages, pending)
+      |> assign(:timeline, timeline)
+
+    if timeline != current_timeline or pending != previous_pending do
+      stream(socket, :timeline, timeline, reset: true)
+    else
+      socket
+    end
   end
 
   def drop_transcript_entry(conversation_id, id)

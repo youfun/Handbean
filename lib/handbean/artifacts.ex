@@ -18,26 +18,36 @@ defmodule Handbean.Artifacts do
 
   def list(conversation_id) when is_binary(conversation_id) do
     query =
-      from a in Artifact,
-        join: c in Conversation,
-        on: c.id == a.conversation_id and c.status == "active",
-        where: a.conversation_id == ^conversation_id,
+      from c in Conversation,
+        left_join: a in Artifact,
+        on: a.conversation_id == c.id,
+        where: c.id == ^conversation_id,
         order_by: [asc: a.inserted_at, asc: a.id],
         select:
-          map(a, [
-            :id,
-            :conversation_id,
-            :slug,
-            :title,
-            :revision,
-            :last_edited_by,
-            :inserted_at,
-            :updated_at
-          ])
+          {c.status,
+           map(a, [
+             :id,
+             :conversation_id,
+             :slug,
+             :title,
+             :revision,
+             :last_edited_by,
+             :inserted_at,
+             :updated_at
+           ])}
 
     case Repo.all(query) do
-      [] -> with :ok <- active(conversation_id), do: {:ok, []}
-      artifacts -> {:ok, artifacts}
+      [] ->
+        {:error, :conversation_not_found}
+
+      [{"active", %{id: nil}}] ->
+        {:ok, []}
+
+      [{"active", _artifact} | _] = rows ->
+        {:ok, Enum.map(rows, &elem(&1, 1))}
+
+      [{_non_active, _artifact} | _] ->
+        {:error, :conversation_pending_delete}
     end
   end
 
