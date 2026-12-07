@@ -104,13 +104,6 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
     end
   end
 
-  def apply_command(socket, message) do
-    case prepare_submission(socket, %{}, message) do
-      {:ok, socket, message} -> {socket, message}
-      {:error, socket} -> {socket, ""}
-    end
-  end
-
   def apply_effective(socket), do: apply_effective_model_ai_settings(socket)
 
   def apply_runtime_selection(socket, payload) when is_map(payload) do
@@ -303,29 +296,6 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
 
     StatusProjection.update_status(socket, overrides)
   end
-
-  def maybe_assign_submitted_model(socket, %{"model" => model}) when is_binary(model) do
-    if Enum.any?(socket.assigns.available_models, &(&1.id == model)) do
-      socket
-      |> assign(:selected_model, model)
-      |> sync_reasoning_for_model(model)
-    else
-      socket
-    end
-  end
-
-  def maybe_assign_submitted_model(socket, _params), do: socket
-
-  def maybe_assign_submitted_reasoning(socket, %{"reasoning" => reasoning})
-      when is_binary(reasoning) do
-    if reasoning in socket.assigns.available_reasoning_levels do
-      assign(socket, :selected_reasoning_level, reasoning)
-    else
-      socket
-    end
-  end
-
-  def maybe_assign_submitted_reasoning(socket, _params), do: socket
 
   def reload_free_models(socket) do
     available = Handbean.Agent.ModelConfig.all_global_models()
@@ -747,13 +717,6 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
     {model, reasoning}
   end
 
-  def om_from_effective(nil), do: []
-
-  def om_from_effective(effective) do
-    opts = Handbean.Settings.ModelAISettings.to_runtime_opts(effective)
-    [om: Keyword.get(opts, :om, %{enabled: false})]
-  end
-
   defp update_selected_status(socket, display) do
     if Map.get(socket.assigns, :running, false) do
       StatusProjection.update_status(socket, %{future_model: display})
@@ -908,13 +871,6 @@ defmodule HandbeanWeb.WorkspaceLive.ModelSelection do
     socket
     |> assign(:composer_error, message)
     |> StatusProjection.update_status(%{status_detail: message})
-  end
-
-  def resolve_selected_model(_workspace_path, nil),
-    do: {:error, "Configure models before sending"}
-
-  def resolve_selected_model(workspace_path, selected_model) do
-    Handbean.Agent.RunOpts.resolve_model(workspace_path, selected_model)
   end
 
   defdelegate resolve_global_model(selected_model), to: Handbean.Agent.ModelConfig

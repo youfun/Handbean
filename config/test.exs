@@ -40,7 +40,11 @@ config :handbean, :schedule_clock, enabled: false
 config :handbean, :schedule_dispatch, :sync
 config :handbean, :web_push, dispatch: false
 config :handbean, Handbean.Media.Cleaner, schedule_pending_delete?: false
-config :handbean, Handbean.WorkspaceCommand, response_recovery?: false
+
+config :handbean, Handbean.WorkspaceCommand,
+  response_recovery?: false,
+  async_recovery?: false
+
 config :error_tracker, enabled: false
 
 # Fix the test environment to use its own paths — never fall back to dev ~/.handbean/... paths.

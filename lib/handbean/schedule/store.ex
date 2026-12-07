@@ -97,15 +97,6 @@ defmodule Handbean.Schedule.Store do
     |> Repo.all()
   end
 
-  @spec earliest_next_run_at() :: DateTime.t() | nil
-  def earliest_next_run_at do
-    from(s in Entry,
-      where: s.status == "active" and not is_nil(s.next_run_at),
-      select: min(s.next_run_at)
-    )
-    |> Repo.one()
-  end
-
   @spec create(map(), DateTime.t()) :: {:ok, Entry.t()} | {:error, term()}
   def create(attrs, now \\ Handbean.Schedule.now()) when is_map(attrs) do
     with {:ok, fields} <- creation_fields(attrs, now),

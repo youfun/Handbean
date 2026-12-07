@@ -15,14 +15,6 @@ defmodule Handbean.Platform do
   end
 
   @doc """
-  Returns true on Unix-like systems (including macOS).
-  """
-  @spec unix?() :: boolean()
-  def unix? do
-    match?({:unix, _}, :os.type())
-  end
-
-  @doc """
   Returns the raw os.type tuple.
   """
   @spec os_type() :: {:unix | :win32, atom()}

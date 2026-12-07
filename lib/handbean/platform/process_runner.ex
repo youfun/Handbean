@@ -257,35 +257,6 @@ defmodule Handbean.Platform.ProcessRunner do
     end
   end
 
-  def track_owned(owner, os_pid, invocation) when is_pid(owner) and is_integer(os_pid) do
-    ensure_tracker()
-    :ets.insert(:handbean_owned_os, {owner, os_pid, invocation})
-    :ok
-    send(owner, {:os_process_started, os_pid, invocation})
-    :ok
-  end
-
-  def track_owned(_owner, _os_pid, _invocation), do: :ok
-
-  def cleanup_owner(owner) when is_pid(owner) do
-    ensure_tracker()
-
-    :handbean_owned_os
-    |> :ets.lookup(owner)
-    |> Enum.each(fn {_owner, os_pid, invocation} -> cleanup_owned(os_pid, invocation) end)
-
-    :ets.delete(:handbean_owned_os, owner)
-    :ok
-  end
-
-  defp ensure_tracker do
-    if :ets.whereis(:handbean_owned_os) == :undefined do
-      :ets.new(:handbean_owned_os, [:named_table, :public, :bag])
-    end
-
-    :ok
-  end
-
   def cleanup_owned(os_pid, invocation) when is_integer(os_pid) do
     cleanup_timeout(os_pid, invocation)
   end

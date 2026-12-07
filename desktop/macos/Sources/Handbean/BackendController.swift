@@ -153,14 +153,28 @@ final class BackendController {
         let processEnvironment = ProcessInfo.processInfo.environment
         let helper = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
         let home = fileManager.homeDirectoryForCurrentUser.path
-        let captured = await Task.detached(priority: .userInitiated) {
+        async let capturedTask: [String: String]? = Task.detached(priority: .userInitiated) {
             DesktopEnvironment.capture(
                 directory: home,
                 inherited: processEnvironment,
                 helper: helper
             )
         }.value
-        guard generation == startGeneration else { return }
+        let bridge = try ComputerBridge()
+        computerBridge = bridge
+        let computerEnvironment: [String: String]
+        do { computerEnvironment = try await bridge.start() }
+        catch {
+            _ = await capturedTask
+            stopBridges()
+            throw error
+        }
+        let notifyEnvironment = await startNotifyBridge()
+        let captured = await capturedTask
+        guard generation == startGeneration, self.process?.isRunning != true else {
+            stopBridges()
+            return
+        }
         var inherited = DesktopEnvironment.merged(inherited: processEnvironment, captured: captured)
         inherited["HANDBEAN_DESKTOP_ENV_HELPER"] = helper
         let database = processEnvironment["DATABASE_PATH"] ?? support.database.path
@@ -176,23 +190,6 @@ final class BackendController {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launch.executable)
         process.arguments = launch.arguments
-        let bridge = try ComputerBridge()
-        computerBridge = bridge
-        let computerEnvironment: [String: String]
-        do { computerEnvironment = try await bridge.start() }
-        catch {
-            stopBridges()
-            throw error
-        }
-        guard generation == startGeneration, self.process?.isRunning != true else {
-            stopBridges()
-            return
-        }
-        let notifyEnvironment = await startNotifyBridge()
-        guard generation == startGeneration, self.process?.isRunning != true else {
-            stopBridges()
-            return
-        }
         let handle: FileHandle
         do { handle = try openLog() }
         catch {
@@ -291,8 +288,23 @@ final class BackendController {
             .appendingPathComponent(".handbean/handbean.db").path
         let database = ProcessInfo.processInfo.environment["DATABASE_PATH"] ?? defaultDatabase
         let lockPath = DesktopConfig.storageLockPath(databasePath: database)
+        guard isStorageLockContended(lockPath: lockPath) else { return nil }
         let ownerOutput = runTool("/usr/sbin/lsof", ["-nP", "-t", lockPath])
         return ownerOutput.split(whereSeparator: \.isNewline).first.map(String.init)
+    }
+
+    private func isStorageLockContended(lockPath: String) -> Bool {
+        let fd = open(lockPath, O_RDONLY | O_CLOEXEC)
+        if fd < 0 {
+            return false
+        }
+        defer { close(fd) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            _ = flock(fd, LOCK_UN)
+            return false
+        }
+        let err = errno
+        return err == EWOULDBLOCK || err == EAGAIN
     }
 
     private func discoverStorageOwnerServer(pid ownerPID: String) async -> Int? {
@@ -350,11 +362,15 @@ final class BackendController {
 
     private func waitForHTTP(generation: Int) async -> Bool {
         let deadline = Date().addingTimeInterval(60)
+        var attempt = 0
         while Date() < deadline {
             if generation != startGeneration { return false }
             if let process, !process.isRunning { return false }
             if await probe() { return true }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            attempt += 1
+            let delayNs: UInt64 =
+                attempt <= 30 ? 15_000_000 : (attempt <= 50 ? 50_000_000 : 200_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
         }
         return false
     }

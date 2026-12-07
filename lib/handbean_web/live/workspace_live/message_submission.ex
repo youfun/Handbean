@@ -19,48 +19,7 @@ defmodule HandbeanWeb.WorkspaceLive.MessageSubmission do
   defdelegate cancel_pending(socket, id), to: Pending
   defdelegate resend_pending(socket, id), to: Pending
   defdelegate delete_undelivered(socket, id), to: Pending
-  defdelegate resend_pending_item(socket, id, item), to: Pending
-
-  defdelegate finish_resend_pending(
-                socket,
-                old_id,
-                msg_id,
-                content_text,
-                attachments,
-                ack,
-                deliver_as
-              ),
-              to: Pending
-
-  defdelegate send_cli_conversation_message(socket, conv_id, message), to: CLI
-  defdelegate start_cli_turn(socket, conv_id, content, message, attachments, opts), to: CLI
   defdelegate resume_cli_approval(socket, pending, action), to: CLI
-
-  defdelegate queue_running_agent_message(
-                socket,
-                conv_id,
-                content,
-                message,
-                attachments,
-                deliver_as
-              ),
-              to: Delivery
-
-  defdelegate add_message_to_current_conversation(socket, conv_id, content, opts), to: Delivery
-  defdelegate run_opts(socket, extra), to: Delivery
-  defdelegate mark_stale_running_message_rejected(socket), to: Delivery
-  defdelegate start_new_agent_run(socket, conv_id, content, message, attachments), to: Delivery
-  defdelegate ensure_current_conversation(socket), to: Delivery
-  defdelegate append_user_message(socket, message, attachments, id), to: Delivery
-  defdelegate prepare_outbound_message(socket, message), to: Delivery
-
-  defdelegate restore_pending_draft(socket, item), to: Composer, as: :restore_draft
-  defdelegate assign_pending_messages(socket, pending), to: Composer, as: :assign_pending
-  defdelegate drop_transcript_entry(conversation_id, id), to: Composer
-  defdelegate put_inbound_message_id(content, id), to: Composer, as: :put_message_id
-  defdelegate has_upload_entries?(socket), to: Composer
-  defdelegate outbound_error(reason), to: Composer
-  defdelegate resend_error(reason), to: Composer
 
   def send_schedule_request(socket, message) do
     message = String.trim(to_string(message || ""))

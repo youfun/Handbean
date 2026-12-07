@@ -203,12 +203,6 @@ defmodule Handbean.Agent.State do
     %{state | provider_response_metadata: metadata}
   end
 
-  @doc "Append tool call metadata."
-  @spec append_tool_calls(t(), [map()]) :: t()
-  def append_tool_calls(%__MODULE__{} = state, calls) do
-    %{state | tool_calls: state.tool_calls ++ calls}
-  end
-
   @doc "Merge run metadata."
   @spec merge_run_metadata(t(), map()) :: t()
   def merge_run_metadata(%__MODULE__{} = state, metadata) when is_map(metadata) do

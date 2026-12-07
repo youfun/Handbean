@@ -40,9 +40,9 @@ if [[ -n "$mix_config_override" ]]; then
 else
   mix assets.deploy
 fi
-mix release --overwrite
-
 release_dir="${MIX_BUILD_PATH:-_build/prod}/rel/handbean"
+rm -rf "$release_dir"
+mix release --overwrite
 elixir scripts/package_browser_runtime.exs "$target" "$release_dir"
 bash scripts/version.sh verify-web "$release_dir"
 cp scripts/start.sh "$release_dir/start.sh"

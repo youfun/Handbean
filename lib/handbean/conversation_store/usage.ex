@@ -6,8 +6,6 @@ defmodule Handbean.ConversationStore.Usage do
   alias Handbean.Repo
   alias Handbean.Storage.{Conversation, ConversationRunUsage}
 
-  @unkeyed_run_id "__unkeyed__"
-
   def get_token_usage(conversation_id)
       when is_binary(conversation_id) and conversation_id != "" do
     aggregate_for_active(conversation_id, nil)
@@ -24,81 +22,10 @@ defmodule Handbean.ConversationStore.Usage do
   def get_token_usage_excluding_run(conversation_id, _run_id),
     do: get_token_usage(conversation_id)
 
-  def add_token_usage(conversation_id, usage)
-      when is_binary(conversation_id) and conversation_id != "" and is_map(usage) do
-    normalized = normalize(usage)
-
-    if conversation_exists?(conversation_id) do
-      sql = """
-      INSERT INTO conversation_run_usage
-        (conversation_id, run_id, source, input_tokens, output_tokens, cache_read_tokens,
-         cache_write_tokens, total_input_tokens, usage_incomplete, inserted_at, updated_at)
-      VALUES (?, ?, 'unkeyed', ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(conversation_id, source, run_id) DO UPDATE SET
-        input_tokens = input_tokens + excluded.input_tokens,
-        output_tokens = output_tokens + excluded.output_tokens,
-        cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
-        cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens,
-        total_input_tokens = total_input_tokens + excluded.total_input_tokens,
-        usage_incomplete = usage_incomplete OR excluded.usage_incomplete,
-        updated_at = excluded.updated_at
-      """
-
-      timestamp = now_naive()
-
-      params = [
-        conversation_id,
-        @unkeyed_run_id,
-        normalized.input_tokens,
-        normalized.output_tokens,
-        normalized.cache_read_tokens,
-        normalized.cache_write_tokens,
-        normalized.total_input_tokens,
-        if(normalized.usage_incomplete, do: 1, else: 0),
-        timestamp,
-        timestamp
-      ]
-
-      case Repo.query(sql, params) do
-        {:ok, _result} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      {:error, :not_found}
-    end
-  end
-
   def record_run_usage(conversation_id, run_id, usage)
       when is_binary(conversation_id) and conversation_id != "" and is_binary(run_id) and
              run_id != "" and is_map(usage) do
     put_once(conversation_id, "parent", run_id, usage)
-  end
-
-  def rebuild_token_usage_from_events(conversation_id, events)
-      when is_binary(conversation_id) and conversation_id != "" and is_list(events) do
-    if conversation_exists?(conversation_id) do
-      Repo.transaction(fn ->
-        Repo.delete_all(
-          from usage in ConversationRunUsage,
-            where:
-              usage.conversation_id == ^conversation_id and usage.source in ["parent", "unkeyed"]
-        )
-
-        events
-        |> Enum.with_index()
-        |> Enum.filter(fn {event, _index} -> terminal_event?(event) end)
-        |> Enum.each(fn {event, index} ->
-          run_id = event_run_key(event, index)
-          insert!(conversation_id, "parent", run_id, event_usage(event))
-        end)
-      end)
-      |> case do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      {:error, :not_found}
-    end
   end
 
   def record_delegated_usage(conversation_id, child_run_id, usage) do
@@ -157,13 +84,6 @@ defmodule Handbean.ConversationStore.Usage do
     else
       {:error, :not_found}
     end
-  end
-
-  defp insert!(conversation_id, source, run_id, usage) do
-    Repo.insert_all(ConversationRunUsage, [attrs(conversation_id, source, run_id, usage)],
-      on_conflict: :nothing,
-      conflict_target: [:conversation_id, :source, :run_id]
-    )
   end
 
   defp attrs(conversation_id, source, run_id, usage) do
@@ -361,27 +281,5 @@ defmodule Handbean.ConversationStore.Usage do
     }
   end
 
-  defp terminal_event?(event) when is_map(event) do
-    kind = fetch(event, [:kind, "kind"])
-    payload = fetch(event, [:payload, "payload"]) || %{}
-    status = fetch(payload, [:status, "status"])
-    kind in [:run_end, "run_end"] and status not in [:interrupted, "interrupted", nil]
-  end
-
-  defp terminal_event?(_event), do: false
-
-  defp event_usage(event),
-    do: fetch(fetch(event, [:payload, "payload"]) || %{}, [:usage, "usage"]) || %{}
-
-  defp event_run_key(event, index) do
-    payload = fetch(event, [:payload, "payload"]) || %{}
-
-    fetch(payload, [:run_id, "run_id"]) || fetch(event, [:run_id, "run_id"]) ||
-      "event-#{index}"
-  end
-
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
-
-  defp now_naive,
-    do: DateTime.utc_now() |> DateTime.to_naive() |> NaiveDateTime.truncate(:microsecond)
 end

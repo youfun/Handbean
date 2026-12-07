@@ -18,17 +18,15 @@ defmodule HandbeanWeb.WorkspaceLive do
 
   require Logger
 
-  alias HandbeanWeb.WorkspaceLive.Approval
   alias HandbeanWeb.WorkspaceLive.Artifacts
   alias HandbeanWeb.WorkspaceLive.Composer
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching
-  alias HandbeanWeb.WorkspaceLive.{CliSelection, ModelSelection}
+  alias HandbeanWeb.WorkspaceLive.CliSelection
   alias HandbeanWeb.WorkspaceLive.Skills
   alias HandbeanWeb.WorkspaceLive.ChatComponents
   alias HandbeanWeb.WorkspaceLive.ConversationSearchComponents
   alias HandbeanWeb.WorkspaceLive.OverlayComponents
   alias HandbeanWeb.WorkspaceLive.SidebarComponents
-  alias HandbeanWeb.WorkspaceLive.ViewComponents
   alias HandbeanWeb.WorkspaceLive.WorkspaceComponents
   alias HandbeanWeb.WorkspaceLive.WorkspaceNavigation
   alias HandbeanWeb.WorkspaceLive.SessionMemory
@@ -881,33 +879,6 @@ defmodule HandbeanWeb.WorkspaceLive do
 
   def handle_info(message, socket), do: InfoEvents.handle(message, socket)
 
-  # ── Tool event helpers ──
-
-  # `@<subagent_type or child id> text` goes to a subagent of this conversation.
-  # Anything else, including `@path` mentions, stays a normal message.
-
-  defdelegate attachment_url(attachment), to: Composer
-  defdelegate attachment_filename(attachment), to: Composer
-  defdelegate image_attachment?(attachment), to: Composer
-
-  # ── Status helpers ──
-
-  # ── Conversation token helpers ──
-
-  # ── <think> tag stripping ──────────────────────────────────────────
-
-  # ── Model resolution ──
-
-  # Reload workspace models when switching workspaces.
-  # Preserves the current selected_model only if still allowed in the new workspace.
-
-  # Resolve a composite model id to a human-readable display name.
-
-  # Same display names stay distinguishable. Cursor stores one name for a base
-  # model and its fast variant; the id is what actually differs.
-
-  # ── /model command parser ──
-
   defp current_speech_request?(socket, request_id, request) do
     current = socket.assigns.speech_request
 
@@ -936,105 +907,14 @@ defmodule HandbeanWeb.WorkspaceLive do
   defp transcription_error_message(_reason),
     do: gettext("Voice transcription failed. Please try again.")
 
-  # ── PubSub subscription ──
+  # ── Public helpers (delegated to HandbeanWeb.WorkspaceHelper) ──
 
-  # The native host (if any) owns the picker; a missing host is a no-op.
-
-  # ── Conversation construction ──
-
-  def archived_conversations(workspaces, conversations_by_workspace),
-    do: ConversationSwitching.archived_conversations(workspaces, conversations_by_workspace)
-
-  def free_conversations(conversations_by_workspace),
-    do: ConversationSwitching.free_conversations(conversations_by_workspace)
-
-  def workspace_conversations(conversations_by_workspace, ws_id, workspaces),
-    do:
-      ConversationSwitching.workspace_conversations(conversations_by_workspace, ws_id, workspaces)
-
-  def workspace_group_collapsed?(collapsed, id) when is_struct(collapsed, MapSet) do
-    MapSet.member?(collapsed, to_string(id))
-  end
-
-  def workspace_group_collapsed?(_, _), do: false
-
-  def active_conversation_count(conversations_by_workspace, ws_id, workspaces) do
-    conversations_by_workspace
-    |> workspace_conversations(ws_id, workspaces)
-    |> length()
-  end
-
-  def free_conversation_count(conversations_by_workspace) do
-    conversations_by_workspace
-    |> free_conversations()
-    |> length()
-  end
-
-  def scoped_conversation_count(conversations_by_workspace, :free, _ws_id, _workspaces) do
-    free_conversation_count(conversations_by_workspace)
-  end
-
-  def scoped_conversation_count(conversations_by_workspace, _scope, ws_id, workspaces) do
-    active_conversation_count(conversations_by_workspace, ws_id, workspaces)
-  end
-
-  # ── Mobile helpers ──
-
-  # ── Helpers for mobile bottom sheets ──
-
-  # ── Mobile sheet helpers ──
-
-  # ── Public helpers for templates (delegated to HandbeanWeb.WorkspaceHelper) ──
-
-  defdelegate status_dot_class(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_status_icon(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_status_class(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_border_class(status), to: HandbeanWeb.WorkspaceHelper
   defdelegate render_tool_status(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_entry_count(entries), to: HandbeanWeb.WorkspaceHelper
-  defdelegate timeline_summary(entries), to: HandbeanWeb.WorkspaceHelper
-  defdelegate user_message_nav_items(entries), to: HandbeanWeb.WorkspaceHelper
   defdelegate format_duration(ms), to: HandbeanWeb.WorkspaceHelper
-  defdelegate format_bytes(bytes), to: HandbeanWeb.WorkspaceHelper
-  defdelegate format_tokens(tokens), to: HandbeanWeb.WorkspaceHelper
-  defdelegate format_cache_hit_rate(status), to: HandbeanWeb.WorkspaceHelper
   defdelegate diff_prefix(type), to: HandbeanWeb.WorkspaceHelper
-  defdelegate file_value(file, key, default), to: HandbeanWeb.WorkspaceHelper
-  defdelegate archived_stream_count(entries), to: HandbeanWeb.WorkspaceHelper
-  defdelegate browser_install_prompt(entry), to: HandbeanWeb.WorkspaceHelper
-  defdelegate preview_card(entry), to: HandbeanWeb.WorkspaceHelper
-  defdelegate browser_takeover_prompt(entry), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_entry_name(entry), to: Handbean.TranscriptEntry, as: :tool_name
-  defdelegate tool_entry_status(entry), to: Handbean.TranscriptEntry, as: :tool_status
-  defdelegate tool_entry_duration(entry), to: Handbean.TranscriptEntry, as: :duration_ms
-  defdelegate tool_entry_error(entry), to: Handbean.TranscriptEntry, as: :error
-  defdelegate tool_entry_input_summary(entry), to: Handbean.TranscriptEntry, as: :input_summary
 
   defdelegate render_file_preview(path, workspace_root \\ Handbean.Workspace.root()),
     to: HandbeanWeb.WorkspaceHelper
-
-  # ── Tool approval helpers ──
-
-  defdelegate approval_action_requests(pending), to: Approval, as: :action_requests
-  defdelegate format_arguments(arguments), to: Approval
-
-  # ── Conversation stream helpers ──
-
-  # ── Settings helpers ──
-
-  defdelegate model_option_label(model, models \\ []), to: ModelSelection
-  defdelegate parse_model_command(message), to: ModelSelection
-  defdelegate strip_think_tags(buffer, chunk), to: Handbean.Agent.ThinkingFilter, as: :strip
-  defdelegate has_cache_tokens?(status), to: ViewComponents
-  defdelegate reasoning_label(level), to: ViewComponents
-  defdelegate relative_time(conv), to: ViewComponents
-
-  defdelegate any_sheet_open?(show_workspace, show_model, show_reasoning),
-    to: ViewComponents
-
-  defdelegate settings_href(workspace_id, conversation_id), to: ViewComponents
-  defdelegate permission_label(mode), to: ViewComponents
-  def handle_workspace_switch(socket), do: WorkspaceNavigation.after_switch(socket)
 
   defp initial_conversation_id(conversations_by_ws, ws_id),
     do: ConversationSwitching.initial_conversation_id(conversations_by_ws, ws_id)

@@ -124,9 +124,6 @@ defmodule Handbean.Agent.Auth.CursorOAuth do
   @spec browser_verification_uri(device()) :: String.t()
   def browser_verification_uri(%{verification_uri: uri}), do: uri
 
-  @spec default_poll_interval_ms() :: pos_integer()
-  def default_poll_interval_ms, do: @default_poll_interval_ms
-
   @spec next_interval_ms(pos_integer()) :: pos_integer()
   def next_interval_ms(current) when is_integer(current) and current > 0 do
     trunc(min(@max_poll_interval_ms, current * @poll_backoff))

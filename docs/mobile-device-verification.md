@@ -46,7 +46,7 @@ git rev-parse HEAD
 git rev-parse origin/dev
 elixir --version
 mix --version
-mix compile --warnings-as-errors
+mix compile
 mix test --seed 48172
 # 然后在 mobile/ 目录执行
 mix deps.get

@@ -12,7 +12,7 @@ Web / BEAM 发行包里的 Agent 可以加载随包 skill `developing-handbean-e
 
 | 机制 | 用途 |
 | --- | --- |
-| **Extension** | 本页。工作区里的 Elixir 插件：工具、hook、长期 worker。 |
+| **Extension** | 本页。工作区里的 Elixir 插件：工具、hook、命令、模型 provider、长期 worker。 |
 | **MCP** | 外部 Model Context Protocol 服务器，不是 `extension.json`。 |
 | **Skill** | 给 Agent 加载的操作说明（`SKILL.md`）。不会注册工具或 hook。 |
 
@@ -76,7 +76,72 @@ Web / BEAM 发行包里的 Agent 可以加载随包 skill `developing-handbean-e
 `filesystem` 允许 `none` / `workspace` / `read-only`；`network` 是 URL 列表，不能含 `"*"`。
 **清单里的 permissions 是元数据，不是沙箱，也不会替代工作区工具审批。**
 
-`commands` 和 `providers` 目前只解析进清单，**不会**接到 LiveView 斜杠命令或 `ModelConfig`。不要指望声明它们就能换模型或出现 `/ext:` 命令。
+`commands` 和 `providers` 必须同时声明清单元数据和实现下面的 Elixir behaviour；只有清单不会获得执行能力。清单名字、模型 ID 和用户输入始终作为字符串处理。
+
+## 命令与模型 Provider
+
+命令与 provider 的运行注册归 `Extension.Registry`，按规范化的来源目录和作用域管理。用户级扩展全局可见；项目扩展只在该 checkout 可见，并要求项目代码信任仍开启。同名项目扩展在自己的 checkout 覆盖用户扩展（包括 `enabled: false`），不会覆盖其他 checkout。删除项目扩展后，该 checkout 恢复使用同名用户扩展。未指定可信来源的 `Loader.from_explicit/1` 结果仅用于发现，不会自动变成全局能力。
+
+项目代码信任目前是宿主的全局开关；checkout 作用域是发现/调用边界，不是每个项目独立的信任授权。Free chat 只使用用户级 provider，解析时不会借用进程 cwd 的项目 provider。workspace 模型 allowlist 仍属于 workspace；有 worktree 的调用方应向 `ModelConfig` / `RunOpts` 传入 `checkout_path:`，让项目能力按对话 checkout 解析。Web 的模型选择、发送、运行中切换和命令后续回复已传递该路径。其他调用方未传时默认使用 workspace 根目录；Android/iOS 宿主未在本次变更中接入或验收。
+
+清单片段：
+
+```json
+{
+  "name": "demo-ping",
+  "entry": "extension.ex",
+  "commands": [{"name": "ping", "description": "Return pong"}],
+  "providers": [{
+    "name": "local",
+    "base_url": "http://localhost:8000",
+    "api_key_env": "DEMO_MODEL_KEY",
+    "models": [{"id": "chat", "name": "Demo Chat", "contextWindow": 128000}]
+  }]
+}
+```
+
+命令模块实现 `Handbean.Extension.Command`：
+
+```elixir
+defmodule DemoPing.Command do
+  @behaviour Handbean.Extension.Command
+  def name, do: "/ext:demo-ping:ping"
+  def execute(args, _context), do: {:ok, "pong " <> args}
+end
+```
+
+- 命令全名为 `/ext:<extension>:<command>`，本地名字匹配 `[a-z][a-z0-9_:-]*`。清单不能填写预先拼好的 `/ext:` 名称。
+- 在 Web 输入 `/ext:` 可发现命令，发送 `/ext:demo-ping:ping hello` 会调用 `execute("hello", context)`。共享发现/提交 API 是 `WorkspaceCommand.list_commands/1`、`parse/1` 和 `submit/3`，LiveView 只做适配。
+- `context` 包含由持久对话绑定推导的 `conversation_id`、`workspace_id`、`workspace_path` 和 `working_directory`（对话 checkout）。不接受浏览器自报的执行目录。
+- 返回 `{:ok, text}` 或 `{:error, text}`。执行进入既有命令监督任务、持久记录和幂等回执；结果按 UTF-8 安全方式限制为 100KB，并沿既有命令结果路径交给 Agent 回复。
+- 回调最长执行 120 秒；共享提交 API 的 `timeout_ms` 可缩短该上限。超时或异常记录为失败，不自动重放回调。已完成的结果在持久化重试时保持不变。
+- 扩展命令不要求 shell host 能力；执行的是已受信任的 Elixir 回调。`!/ext:...` 始终是字面 shell 命令，与 `/ext:...` 分开。Free chat 不执行 workspace 命令。
+
+Provider 模块实现 `Handbean.Extension.Provider`，`complete/3` 返回值与 `Handbean.Agent.Provider` 一致：
+
+```elixir
+defmodule DemoPing.Provider do
+  @behaviour Handbean.Extension.Provider
+  def name, do: "ext:demo-ping:local"
+
+  def complete(messages, tool_defs, config) do
+    Handbean.Agent.Provider.OpenAICompat.complete(messages, tool_defs, config)
+  end
+end
+```
+
+- Provider ID 为 `ext:<extension>:<provider>`，本地名字匹配 `[a-z][a-z0-9_-]*`。模型可选 ID 为 `ext:demo-ping:local/chat`，经共享 `ModelConfig` 的工作区策略过滤后进入模型选择。
+- 必须实现 `name/0` 和 `complete/3`；可选 `stream/4`。没有流式实现时 adapter 调用 `complete/3`，完整结果仍进入正常 Agent 消息与 usage 流程。扩展 adapter 暂不开放 context editing 工具。
+- `config` 包含模型原始 ID、模型元数据、`base_url` 和显式 `api_key_env` 解析出的 `api_key`。插件负责协议实现，也可委托现有 provider。不会根据清单 `api` 猜测或回退到其他 provider。
+- 每次请求重新确认当前注册、作用域、信任、精确模型成员及配置修订。源码或 provider 清单更新后，已选择的旧配置会返回“select the model again”；重新选择后使用新实现，旧 provider continuation state 不会被默默传给新版本。
+
+### 编译与热更新边界
+
+有命令/provider 的 `entry` 只支持顶层、静态命名的 `defmodule`，拒绝嵌套、绝对 `Elixir.*`、动态模块定义和重复模块名。每个源码版本编译到独立命名空间；同一来源和源码重复扫描复用编译结果。编译结果中的模块必须显式声明对应 behaviour，且 `name/0` 必须与清单生成的全名一致。缺失实现、重复能力或非法清单使本次准备失败，保留上一份已提交的命令/provider。
+
+成功提交一次替换整个能力集；空列表、disable 和卸载会移除旧能力。多个 checkout 的文件通知分别排队，不会只处理最后一个。运行中的一次调用保留已取得的模块，后续调用重新检查注册；不会强制 purge 正在执行的旧代码。版本模块与 atom 会留在 BEAM 中，大量反复开发热更新后应重启宿主回收，卸载不承诺 atom 回收。
+
+这不是对恶意 Elixir 的隔离：可信代码中的宏、编译期副作用和主动动态编译不能回滚。编译后的 inventory 校验用于发现不符合契约的输出，不能替代对源码的信任。含命令/provider 的插件若同时声明 worker，源码版本更新会改变 worker 模块身份，因此成功更新会替换该 worker；旧的仅工具/hook/worker 插件仍采用下文原有规则。
 
 ## 工具
 
@@ -154,4 +219,4 @@ Turn 读取的是 **atom 键**：`:system_prompt`、`:metadata`、`:messages`、
 - 不要把客户端做成任务生命周期的事实源
 - 不要用 NIF 或外部 C 工具链；插件是纯 Elixir，在宿主 BEAM 里编译
 - 不要把 MCP 服务器或 `SKILL.md` 当成 extension
-- 不要假设 `commands` / `providers` 已经接通 UI 或模型目录
+- 不要只声明 `commands` / `providers` 而省略匹配的受信任 behaviour 实现

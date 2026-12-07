@@ -9,7 +9,6 @@ defmodule Handbean.Agent.Advisor do
   alias Handbean.Agent.ModelConfig
 
   @modes ~w(off consult review plan_review)a
-  @blocker_kinds ~w(goal_questionable human_decision missing_evidence)a
   @repair_limit 2
   @consult_timeout_ms 300_000
   @review_timeout_ms 300_000
@@ -18,12 +17,8 @@ defmodule Handbean.Agent.Advisor do
   @max_goal_excerpt_chars 4_000
 
   def modes, do: @modes
-  def blocker_kinds, do: @blocker_kinds
-  def repair_limit, do: @repair_limit
   def consult_timeout_ms, do: @consult_timeout_ms
   def review_timeout_ms, do: @review_timeout_ms
-  def run_budget_ms, do: @run_budget_ms
-  def readonly_tools, do: @readonly
 
   def initial_state(mode \\ :off) do
     %{
@@ -143,8 +138,6 @@ defmodule Handbean.Agent.Advisor do
   def charge(state, ms) when is_integer(ms) and ms >= 0 do
     %{state | spent_ms: state.spent_ms + ms}
   end
-
-  def record_consult(state), do: %{state | consults: state.consults + 1}
 
   def stale?(state, digest, request_id) do
     state.artifact_digest != digest or state.request_id != request_id

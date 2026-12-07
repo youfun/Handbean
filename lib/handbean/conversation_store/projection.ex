@@ -38,16 +38,6 @@ defmodule Handbean.ConversationStore.Projection do
     |> metadata_many()
   end
 
-  def list_free_metadata do
-    Conversation
-    |> where([conversation], conversation.status == "active")
-    |> where([conversation], conversation.scope == "free")
-    |> where([conversation], conversation.visibility != "internal")
-    |> order_by([conversation], desc: conversation.updated_at, desc: conversation.id)
-    |> Repo.all()
-    |> metadata_many()
-  end
-
   def fetch_summaries do
     summaries =
       Conversation

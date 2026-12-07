@@ -17,7 +17,6 @@ defmodule Handbean.MCP do
   def teardown_previous(opts \\ []),
     do: GenServer.call(__MODULE__, {:teardown, opts}, @bootstrap_timeout_ms)
 
-  def register_runtime_tools(pid, cfg), do: ToolBridge.register_server_tools(pid, cfg)
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @impl true

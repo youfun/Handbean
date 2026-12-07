@@ -17,7 +17,6 @@ defmodule HandbeanWeb.WorkspaceLive.ViewComponents do
   defdelegate archived_conversations(workspaces, conversations_by_workspace),
     to: ConversationSwitching
 
-  defdelegate hover_context(conversation), to: ConversationSwitching
   defdelegate repo_name(path), to: ConversationSwitching
 
   defdelegate pinned_conversations(workspaces, conversations_by_workspace),
@@ -32,14 +31,6 @@ defmodule HandbeanWeb.WorkspaceLive.ViewComponents do
 
   defdelegate workspace_conversations(conversations_by_workspace, ws_id, workspaces),
     to: ConversationSwitching
-
-  defdelegate visible_workspace_conversations(
-                conversations_by_workspace,
-                ws_id,
-                workspaces,
-                collapsed_thread_ids
-              ),
-              to: ConversationSwitching
 
   defdelegate workspace_conversation_slice(
                 conversations_by_workspace,
@@ -57,21 +48,12 @@ defmodule HandbeanWeb.WorkspaceLive.ViewComponents do
   defdelegate approval_action_requests(pending), to: Approval, as: :action_requests
   defdelegate format_arguments(arguments), to: Approval
   defdelegate status_dot_class(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_status_icon(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_status_class(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_border_class(status), to: HandbeanWeb.WorkspaceHelper
   defdelegate render_tool_status(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate tool_entry_count(entries), to: HandbeanWeb.WorkspaceHelper
   defdelegate timeline_summary(entries), to: HandbeanWeb.WorkspaceHelper
   defdelegate user_message_nav_items(entries), to: HandbeanWeb.WorkspaceHelper
   defdelegate delegation_reports(entry), to: HandbeanWeb.WorkspaceHelper
-  defdelegate format_duration(ms), to: HandbeanWeb.WorkspaceHelper
-  defdelegate format_bytes(bytes), to: HandbeanWeb.WorkspaceHelper
   defdelegate format_tokens(tokens), to: HandbeanWeb.WorkspaceHelper
   defdelegate format_cache_hit_rate(status), to: HandbeanWeb.WorkspaceHelper
-  defdelegate diff_prefix(type), to: HandbeanWeb.WorkspaceHelper
-  defdelegate file_value(file, key, default), to: HandbeanWeb.WorkspaceHelper
-  defdelegate archived_stream_count(entries), to: HandbeanWeb.WorkspaceHelper
   defdelegate browser_install_prompt(entry), to: HandbeanWeb.WorkspaceHelper
   defdelegate preview_card(entry), to: HandbeanWeb.WorkspaceHelper
   defdelegate browser_takeover_prompt(entry), to: HandbeanWeb.WorkspaceHelper
@@ -79,11 +61,8 @@ defmodule HandbeanWeb.WorkspaceLive.ViewComponents do
   defdelegate render_file_preview(path, workspace_root \\ Handbean.Workspace.root()),
     to: HandbeanWeb.WorkspaceHelper
 
-  defdelegate tool_entry_name(entry), to: TranscriptEntry, as: :tool_name
   defdelegate tool_entry_status(entry), to: TranscriptEntry, as: :tool_status
-  defdelegate tool_entry_duration(entry), to: TranscriptEntry, as: :duration_ms
   defdelegate tool_entry_error(entry), to: TranscriptEntry, as: :error
-  defdelegate tool_entry_input_summary(entry), to: TranscriptEntry, as: :input_summary
 
   def workspace_group_collapsed?(collapsed, id) when is_struct(collapsed, MapSet) do
     MapSet.member?(collapsed, to_string(id))

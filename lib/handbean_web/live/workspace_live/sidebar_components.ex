@@ -59,11 +59,6 @@ defmodule HandbeanWeb.WorkspaceLive.SidebarComponents do
 
   def checkout_picker(assigns), do: SidebarCheckoutComponents.checkout_picker(assigns)
 
-  attr :draft, :any, default: nil
-
-  def new_conversation_page(assigns),
-    do: SidebarCheckoutComponents.new_conversation_page(assigns)
-
   attr :conv, :map, required: true
   attr :conversation_menu_id, :any, required: true
 

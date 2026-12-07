@@ -28,7 +28,6 @@ defmodule Handbean.PubSub.Session do
   require Logger
 
   @max_snapshot_events 500
-  @throttle_default_ms 50
 
   # Disk-save throttle window for bursty streaming and per-turn events.
   # Run lifecycle, approval and candidate-message boundaries always force-save.
@@ -51,9 +50,6 @@ defmodule Handbean.PubSub.Session do
                                  :tool_end,
                                  :turn_end
                                ]
-
-  @doc false
-  def throttle_default_ms, do: @throttle_default_ms
 
   @doc "Start a new session or return existing one."
   def start_or_get(opts \\ []) do

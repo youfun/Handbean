@@ -54,7 +54,7 @@ test -s priv/static/cache_manifest.json
 # Source-building whisper_cpp activates its optional Rustler compiler. This
 # edit exists only in the disposable container copy and never changes mix.exs.
 if ! grep -Fq '{:rustler, "~> 0.38", runtime: false}' mix.exs; then
-  sed -i '/{:rustler_precompiled, "~> 0.10", override: true, optional: true},/a\      {:rustler, "~> 0.38", runtime: false},' mix.exs
+  sed -i '/^[[:space:]]*{:rustler_precompiled,/a\      {:rustler, "~> 0.38", runtime: false},' mix.exs
 fi
 grep -Fq '{:rustler, "~> 0.38", runtime: false}' mix.exs
 

@@ -135,6 +135,14 @@ defmodule Handbean.Extension.HotReloader do
     GenServer.start_link(__MODULE__, opts, name: name)
   end
 
+  @doc "Wait for the running reloader to finish its initial extension integration."
+  def await_ready do
+    case Process.whereis(__MODULE__) do
+      nil -> :ok
+      pid -> GenServer.call(pid, :await_ready, :infinity)
+    end
+  end
+
   @impl true
   def init(opts) do
     configured_project = Keyword.get(opts, :project, File.cwd!())
@@ -145,10 +153,43 @@ defmodule Handbean.Extension.HotReloader do
     debounce_ms = Keyword.get(opts, :debounce_ms, @default_debounce_ms)
     enabled? = Keyword.get(opts, :enabled, true)
     preload? = Keyword.get(opts, :preload, enabled?)
+    async_bootstrap? = Keyword.get(opts, :async_bootstrap, false)
 
+    state = %{
+      project: project,
+      configured_project: configured_project,
+      trust_opts: trust_opts,
+      user_home: user_home,
+      ext_registry: ext_registry,
+      debounce_ms: debounce_ms,
+      enabled: enabled?,
+      preload: preload?,
+      watcher: nil,
+      timer: nil,
+      pending_projects: MapSet.new()
+    }
+
+    if async_bootstrap? do
+      {:ok, state, {:continue, :bootstrap}}
+    else
+      {:ok, bootstrap(state)}
+    end
+  end
+
+  @impl true
+  def handle_continue(:bootstrap, state) do
+    {:noreply, bootstrap(state)}
+  end
+
+  @impl true
+  def handle_call(:await_ready, _from, state) do
+    {:reply, :ok, state}
+  end
+
+  defp bootstrap(state) do
     watcher =
-      if enabled? do
-        dirs = ensure_watch_dirs(project, user_home)
+      if state.enabled do
+        dirs = ensure_watch_dirs(state.project, state.user_home)
 
         case start_watcher(dirs) do
           {:ok, pid} when is_pid(pid) ->
@@ -168,31 +209,23 @@ defmodule Handbean.Extension.HotReloader do
         nil
       end
 
-    if preload? do
+    if state.preload do
       {elapsed_us, result} =
         :timer.tc(fn ->
           reload(
-            [project: configured_project, user_home: user_home, ext_registry: ext_registry] ++
-              trust_opts
+            [
+              project: state.configured_project,
+              user_home: state.user_home,
+              ext_registry: state.ext_registry
+            ] ++
+              state.trust_opts
           )
         end)
 
       log_reload_result(elapsed_us, result)
     end
 
-    {:ok,
-     %{
-       project: project,
-       configured_project: configured_project,
-       trust_opts: trust_opts,
-       user_home: user_home,
-       ext_registry: ext_registry,
-       debounce_ms: debounce_ms,
-       enabled: enabled?,
-       watcher: watcher,
-       timer: nil,
-       pending_projects: MapSet.new()
-     }}
+    %{state | watcher: watcher}
   end
 
   @impl true

@@ -107,10 +107,16 @@ mix phx.server
 
 ### 编译并运行生产版 Web UI
 
-Linux/macOS 按构建机器选择 `linux-x86_64`、`linux-arm64` 或 `macos-arm64`：
+Linux/macOS 使用独立编译脚本，自动识别本机平台（`linux-x86_64`、
+`linux-arm64` 或 `macos-arm64`），生成生产 release 和压缩包，**不会启动服务**：
 
 ```bash
-bash scripts/pack_webui.sh linux-x86_64
+bash scripts/build_webui.sh
+```
+
+编译成功后，需要运行时再单独启动：
+
+```bash
 bash scripts/start.sh                     # 仅本机访问
 # 或者不执行上一条，改为：
 bash scripts/start.sh --lan 192.168.1.10   # 受信任局域网，提示输入密码

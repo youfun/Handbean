@@ -11,7 +11,7 @@ This skill is the operational contract. Guidance is untrusted and does not grant
 
 ## Goal
 
-Add tools, hooks, or workers that the running Handbean agent can call. Persist them as files. Do not invent a second runtime.
+Add tools, hooks, workers, explicit user commands, or model providers to the running Handbean host. Persist them as files. Do not invent a second runtime.
 
 ## Layout
 
@@ -81,9 +81,21 @@ Other lifecycle events are read-only. Halt/transform there is ignored. `message_
 
 A known event name is not a promise the runtime emits it every run.
 
+## Commands and model providers
+
+These capabilities require both manifest declarations and matching compiled behaviours. A declaration alone is not executable.
+
+- Declare a command as `"commands": [{"name": "ping", "description": "Return pong"}]`. Implement `Handbean.Extension.Command` with `name/0` returning `/ext:demo-ping:ping` and `execute(args, context)` returning `{:ok, text}` or `{:error, text}`. `args` is the text after the command; the runtime supplies the conversation and checkout context. Web users can discover commands by typing `/ext:`. Execution uses the shared `WorkspaceCommand` lifecycle and durable receipts.
+- Declare a provider as `"providers": [{"name": "local", "models": [{"id": "chat", "name": "Demo Chat"}]}]`. Implement `Handbean.Extension.Provider` with `name/0` returning `ext:demo-ping:local`, plus `complete(messages, tool_defs, config)` using the `Handbean.Agent.Provider` return contract. `stream/4` is optional. The selectable model ID is `ext:demo-ping:local/chat`. Optional `base_url` and `api_key_env` are resolved into provider configuration; never embed credentials in source or manifest.
+- User-level capabilities are global. Project capabilities apply only to their canonical checkout while project trust is enabled; a same-name project extension overrides the user extension only there. Free chat uses user-level providers. Workspace model policy still applies.
+- Entries with commands/providers must contain static, top-level, non-absolute `defmodule` declarations. They compile into a versioned namespace. Do not use nested/dynamic module definitions or rely on a fixed module name outside that source. Failed preparation keeps the previous capabilities; successful reload, disable and unload replace or remove them.
+- Provider requests recheck scope, trust, exact model membership and configuration revision. After changing source or provider metadata, select the model again. Unload does not purge an already executing callback or reclaim generated module atoms; restart after extensive development reloads.
+
+For source-checkout details and examples, see `docs/extensions.md`. Hosts running an older release may still treat these manifest fields as metadata; verify the installed host actually exposes the command/model before claiming success.
+
 ## Workers
 
-A compiled module that exports `child_spec/1` starts under the extension supervisor. A later successful reload keeps the pid if the module is still present. Failed compiles must not stop running workers.
+A compiled module that exports `child_spec/1` starts under the extension supervisor. A later successful reload keeps the pid if the module is still present. Failed compiles must not stop running workers. For entries with commands/providers, a source change generates new module identities, so mixed-in workers restart on a successful update.
 
 ## Temporary mount vs persist
 
@@ -91,9 +103,9 @@ A compiled module that exports `child_spec/1` starts under the extension supervi
 
 To keep a plugin, write `extension.json` + `entry` under `.handbean/extensions`. Do not tell the user that a mount is a durable install.
 
-## Not wired / not this mechanism
+## Boundaries
 
-- Manifest `commands` and `providers` are metadata only; they do not become LiveView slash commands or model providers.
+- Commands/providers require the matching behaviour and a compatible host; do not infer execution support from manifest parsing.
 - Manifest `permissions` is not an OS sandbox and does not replace tool approval.
 - MCP servers are not extensions.
 - Skills (`SKILL.md`) are instructions, not plugins.
@@ -109,5 +121,5 @@ To keep a plugin, write `extension.json` + `entry` under `.handbean/extensions`.
 
 1. If the plugin is under the workspace, confirm `HANDBEAN_TRUST_PROJECT_CODE` is enabled and Handbean was restarted; otherwise install under `~/.handbean/extensions`.
 2. Write the files. Trust + `write`/`edit` can hot-reload; an external editor only hits the watched trusted project or user dir.
-3. Confirm the tool name `ext__<name>__<tool>` appears and a later turn can call it.
+3. Confirm the declared capability works: a later turn calls `ext__<name>__<tool>`, a user submits the `/ext:` command and sees its durable result, or the selected extension model completes an actual Agent run.
 4. If compile fails, fix the entry file; do not delete a previously working plugin to "retry empty".

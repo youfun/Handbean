@@ -68,6 +68,25 @@ turn boundaries or exact timings.
 Search matches are evidence locators, not semantic memory or inferred facts. Use their
 stable anchors with the follow-up readers to inspect context before drawing conclusions.
 
+## Subagents (`task`)
+
+`task` starts a Delegation child with independent context. Parent history is
+not copied. The child is not a persistent conversation and cannot take a
+workspace or handoff target.
+
+Model resolution for the first run, then frozen for follow-ups:
+
+1. this `task` call's `model` (a complete id from `list_models`; `inherit` /
+   `current` / omitted means continue)
+2. the profile frontmatter `model` when it is not `inherit`
+3. Model / AI subagent default (workspace override, then global)
+4. the parent run
+
+Advisor profiles still use `model_ai.advisor` and ignore the generic subagent
+default. An explicit or configured model is checked with the workspace catalog
+the same way `create_conversation` is. `task_status` messages cannot change the
+model.
+
 ## Handoffs and delegation
 
 Any visible workspace conversation may message another known exact visible workspace

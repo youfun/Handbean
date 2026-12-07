@@ -46,12 +46,6 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection.Timeline do
     |> stream_related_handoffs(timeline, projected, inserted?)
   end
 
-  def reconcile_handoffs(socket, entries) when is_list(entries) do
-    entries
-    |> Enum.filter(&conversation_entry?/1)
-    |> reconcile_entries(socket)
-  end
-
   def reconcile_transcript(socket, entries) when is_list(entries) do
     entries
     |> Handbean.PubSub.Projection.visible_entries()
@@ -178,9 +172,6 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection.Timeline do
   end
 
   defdelegate update_status(socket, overrides), to: HandbeanWeb.WorkspaceLive.StatusProjection
-
-  defdelegate maybe_update_status(socket, overrides),
-    to: HandbeanWeb.WorkspaceLive.StatusProjection
 
   def usage_tokens(usage) when is_map(usage) do
     input = Map.get(usage, :input_tokens, Map.get(usage, "input_tokens", 0)) || 0

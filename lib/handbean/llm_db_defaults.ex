@@ -80,16 +80,6 @@ defmodule Handbean.LlmDbDefaults do
     ArgumentError -> nil
   end
 
-  @spec provider_defaults(String.t() | nil) :: provider_defaults()
-  def provider_defaults(provider_id) do
-    with {:ok, provider_atom} <- normalize_provider(provider_id),
-         {:ok, provider} <- LLMDB.provider(provider_atom) do
-      provider_defaults_from(provider)
-    else
-      _ -> %{}
-    end
-  end
-
   defp provider_defaults_from(nil), do: %{}
 
   defp provider_defaults_from(provider) do
@@ -657,30 +647,7 @@ defmodule Handbean.LlmDbDefaults do
   defp present_list(_values), do: nil
 
   @doc """
-  Official upstream price for a model id.
-
-  Cursor is not an llm_db provider. Its catalog ids are upstream models plus
-  effort suffixes (`gpt-5.3-codex-low-fast`, `claude-opus-4-6`). Strip the
-  suffix and read the vendor catalog (OpenAI / Anthropic), not a reseller:
-  reseller prices disagree. Missing prices stay absent — never invent 0.
-  """
-  @spec price_for_model_id(String.t() | nil) :: map() | nil
-  def price_for_model_id(model_id) do
-    with :ok <- ensure_loaded(),
-         {:ok, model_id} <- normalize_model_id(model_id),
-         cost when is_map(cost) <- lookup_cost(model_id) do
-      cost
-    else
-      _ -> nil
-    end
-  end
-
-  @doc """
   Prices for many model ids from one catalog load.
-
-  `price_for_model_id/1` loads the catalog on every call. Settings renders a
-  row per model, and that load takes a cluster-wide lock, so calling it once
-  per unpriced model stalls the LiveView until the page looks blank.
   """
   @spec prices_for_model_ids([String.t()]) :: %{optional(String.t()) => map()}
   def prices_for_model_ids(model_ids) when is_list(model_ids) do

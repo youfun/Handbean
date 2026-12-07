@@ -25,36 +25,6 @@ defmodule HandbeanWeb.WorkspaceHelper do
   def status_dot_class(_), do: "idle"
 
   @doc """
-  Returns the Unicode icon for a tool execution status.
-  """
-  def tool_status_icon(:running), do: "◌"
-  def tool_status_icon(:done), do: "✓"
-  def tool_status_icon(:error), do: "✗"
-  def tool_status_icon("running"), do: "◌"
-  def tool_status_icon("done"), do: "✓"
-  def tool_status_icon("error"), do: "✗"
-  def tool_status_icon(_), do: "·"
-
-  @doc """
-  Returns the CSS text color class for a tool execution status.
-  """
-  def tool_status_class(:running), do: "text-warning"
-  def tool_status_class(:done), do: "text-success"
-  def tool_status_class(:error), do: "text-error"
-  def tool_status_class("running"), do: "text-warning"
-  def tool_status_class("done"), do: "text-success"
-  def tool_status_class("error"), do: "text-error"
-  def tool_status_class(_), do: "text-tertiary"
-
-  @doc """
-  Returns the CSS border class for a tool execution status.
-  """
-  def tool_border_class(:running), do: "border-l-warning"
-  def tool_border_class(:done), do: "border-l-success"
-  def tool_border_class(:error), do: "border-l-error"
-  def tool_border_class(_), do: "border border-gray-600"
-
-  @doc """
   Returns the human-readable label for a tool execution status.
   """
   def render_tool_status(:running), do: "running"
@@ -64,18 +34,6 @@ defmodule HandbeanWeb.WorkspaceHelper do
   def render_tool_status("done"), do: "done"
   def render_tool_status("error"), do: "error"
   def render_tool_status(_), do: ""
-
-  @doc """
-  Counts the number of tool entries in a timeline entry list.
-  """
-  def tool_entry_count(entries) when is_list(entries) do
-    entries
-    |> Enum.count(fn entry ->
-      Map.get(entry, "content_type") == "tool" or Map.get(entry, :content_type) == "tool"
-    end)
-  end
-
-  def tool_entry_count(_entries), do: 0
 
   @doc """
   Returns a truncated summary of the first non-empty message content in a timeline.
@@ -887,24 +845,6 @@ defmodule HandbeanWeb.WorkspaceHelper do
   def diff_prefix("del"), do: "-"
   def diff_prefix("skip"), do: "⋯"
   def diff_prefix(_), do: " "
-
-  @doc """
-  Reads the value for a key from a map, trying both atom and string forms.
-  Returns `default` when the key is not found.
-  """
-  def file_value(file, key, default) do
-    key_str = if is_atom(key), do: Atom.to_string(key), else: key
-    Map.get(file, key_str, Map.get(file, key, default))
-  end
-
-  @doc """
-  Counts the number of archived conversations in a Phoenix LiveView stream entries list.
-  """
-  def archived_stream_count(stream_entries) when is_list(stream_entries) do
-    Enum.count(stream_entries, fn {_, conv} -> conv.archived end)
-  end
-
-  def archived_stream_count(_), do: 0
 
   @doc """
   Renders a file preview as HTML-safe text.

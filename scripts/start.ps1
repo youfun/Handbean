@@ -75,6 +75,8 @@ function Add-ExperimentalToolchain($data, $releaseRoot) {
 }
 
 if (-not $env:PHX_SERVER) { $env:PHX_SERVER = "true" }
+if (-not $env:RELEASE_MODE) { $env:RELEASE_MODE = "interactive" }
+if (-not $env:RELEASE_DISTRIBUTION) { $env:RELEASE_DISTRIBUTION = "none" }
 if (-not $env:PORT) { $env:PORT = "5008" }
 if (-not $env:PHX_HOST) { $env:PHX_HOST = "localhost" }
 

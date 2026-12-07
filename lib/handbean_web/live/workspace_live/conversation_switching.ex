@@ -9,7 +9,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
   alias HandbeanWeb.WorkspaceLive.ConversationState
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching.CheckoutMetadata
   alias HandbeanWeb.WorkspaceLive.ConversationSwitching.ListProjection
-  alias HandbeanWeb.WorkspaceLive.NewConversationDraft
   alias HandbeanWeb.WorkspaceLive.SessionMemory
   alias HandbeanWeb.WorkspaceLive.Schedules
 
@@ -588,8 +587,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
     end)
   end
 
-  def toggle_new_conversation_picker(socket), do: NewConversationDraft.toggle(socket)
-
   def toggle_thread(socket, conversation_id) when is_binary(conversation_id) do
     socket
     |> update(:collapsed_thread_ids, fn collapsed ->
@@ -643,8 +640,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
       socket.assigns.current_conversation_id
     )
   end
-
-  def close_new_conversation(socket), do: NewConversationDraft.close(socket)
 
   def new_conversation(socket, workspace_id, opts \\ []) do
     {:ok, ws} = refreshed_workspace(workspace_id)
@@ -980,9 +975,7 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching do
   defdelegate pinned_conversations(workspaces, conversations_by_workspace),
     to: ListProjection
 
-  defdelegate archived_stream_count(stream_entries), to: ListProjection
   defdelegate archived_conversation?(conversation), to: ListProjection
-  defdelegate pinned_conversation?(conversation), to: ListProjection
 
   defdelegate hover_context(conversation), to: CheckoutMetadata
   defdelegate repo_name(path), to: CheckoutMetadata

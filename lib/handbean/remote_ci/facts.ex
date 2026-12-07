@@ -224,21 +224,6 @@ defmodule Handbean.RemoteCI.Facts do
     }
   end
 
-  def matches_result?(wait, result) do
-    identity(wait) ==
-      {
-        result.repository_id,
-        result.repository,
-        result.workflow_id,
-        result.run_id,
-        result.run_attempt,
-        result.head_sha
-      }
-  end
-
-  def remote_ci_fact?(entry) when is_map(entry), do: entry["content_type"] == @content_type
-  def remote_ci_fact?(_entry), do: false
-
   defp registration_query do
     from entry in ConversationEntry,
       where:

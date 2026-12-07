@@ -47,10 +47,6 @@ defmodule Handbean.Agent.ModelConfig do
   @spec config_filenames() :: [String.t()]
   def config_filenames, do: Loader.config_filenames()
 
-  @doc "Return the workspace settings path that owns model policy."
-  @spec workspace_policy_path(Path.t()) :: Path.t()
-  def workspace_policy_path(workspace_root), do: Policy.workspace_policy_path(workspace_root)
-
   @doc "Load workspace model policy without falling back on malformed settings."
   @spec load_workspace_policy(Path.t()) :: :unrestricted | {:ok, map()} | {:error, String.t()}
   def load_workspace_policy(workspace_root), do: Policy.load_workspace_policy(workspace_root)
@@ -163,8 +159,4 @@ defmodule Handbean.Agent.ModelConfig do
   @spec update_model(String.t(), String.t(), map()) :: :ok | {:error, String.t()}
   def update_model(provider_id, model_id, attrs),
     do: Mutation.update_model(provider_id, model_id, attrs)
-
-  @doc "Update a provider API key or explicit environment reference."
-  @spec update_api_key(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def update_api_key(provider_id, api_key), do: Mutation.update_api_key(provider_id, api_key)
 end

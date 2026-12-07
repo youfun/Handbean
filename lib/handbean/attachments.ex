@@ -17,9 +17,6 @@ defmodule Handbean.Attachments do
   def max_image_bytes, do: @max_image_bytes
   def max_text_bytes, do: @max_text_bytes
   def max_batch_bytes, do: @max_batch_bytes
-  def image_types, do: Type.image_types()
-  def text_types, do: Type.text_types()
-
   def image?(type) when is_binary(type), do: type in Type.image_types()
   def text?(type) when is_binary(type), do: type in Type.text_types()
 

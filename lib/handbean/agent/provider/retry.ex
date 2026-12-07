@@ -197,10 +197,4 @@ defmodule Handbean.Agent.Provider.Retry do
     0..(max_value - 1)
     |> Enum.map(fn attempt -> {attempt, next_delay_ms(attempt, config)} end)
   end
-
-  @doc """
-  Return the list of retryable HTTP status codes.
-  """
-  @spec retryable_statuses() :: [non_neg_integer()]
-  def retryable_statuses, do: @retryable_statuses
 end

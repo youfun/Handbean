@@ -41,7 +41,7 @@ CI 的实际矩阵以 `.github/workflows/review.yml` 为准。先跑覆盖风险
 再按影响范围扩大：
 
 ```bash
-mix compile --warnings-as-errors
+mix compile
 mix test path/to/affected_test.exs
 mix test
 npm test

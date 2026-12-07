@@ -203,25 +203,6 @@ defmodule HandbeanWeb.WorkspaceLive.CliSelection do
   def error_message(:empty), do: "This CLI has no selectable models."
   def error_message(_), do: "This CLI cannot list models."
 
-  @doc "Remember a finished CLI session so the next message in this conversation can resume it."
-  @spec remember_session(Phoenix.LiveView.Socket.t(), String.t(), String.t(), String.t()) ::
-          Phoenix.LiveView.Socket.t()
-  def remember_session(socket, conversation_id, backend, session_id)
-      when is_binary(conversation_id) and is_binary(backend) and is_binary(session_id) do
-    sessions = socket.assigns[:cli_sessions] || %{}
-    sessions = Map.put(sessions, conversation_id, %{backend: backend, session_id: session_id})
-
-    Binding.put(conversation_id, %{
-      backend: backend,
-      session_id: session_id,
-      cwd: workspace_cwd(socket),
-      model: socket.assigns[:selected_model],
-      reasoning_effort: socket.assigns[:selected_reasoning_level]
-    })
-
-    assign(socket, :cli_sessions, sessions)
-  end
-
   @doc "Drop a remembered CLI session. Used when the user switches loop owner."
   @spec forget_session(Phoenix.LiveView.Socket.t(), String.t()) :: Phoenix.LiveView.Socket.t()
   def forget_session(socket, conversation_id) when is_binary(conversation_id) do

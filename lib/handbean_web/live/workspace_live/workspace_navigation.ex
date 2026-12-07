@@ -664,8 +664,4 @@ defmodule HandbeanWeb.WorkspaceLive.WorkspaceNavigation do
 
     assign(socket, :permission_mode, permission_mode)
   end
-
-  def load_permission_mode(conversation) do
-    Handbean.Permissions.ConversationMode.get(conversation)
-  end
 end

@@ -18,7 +18,17 @@ defmodule Handbean.Speech.Server do
 
   def status(server \\ __MODULE__), do: GenServer.call(server, :status)
 
-  def current_status, do: :persistent_term.get(@status_key, :unavailable)
+  def current_status do
+    case :persistent_term.get(@status_key, :__uninitialized__) do
+      :__uninitialized__ ->
+        if Process.whereis(__MODULE__), do: status(), else: :unavailable
+
+      status ->
+        status
+    end
+  catch
+    :exit, _ -> :unavailable
+  end
 
   def prepare(server \\ __MODULE__), do: GenServer.call(server, :prepare, :infinity)
 
@@ -45,15 +55,17 @@ defmodule Handbean.Speech.Server do
       vad_model: vad_model,
       model_opts: model_opts,
       public?: Keyword.get(opts, :name, __MODULE__) == __MODULE__,
-      status: initial_status(backend, model, vad_model, model_opts)
+      status: :unavailable
     }
 
-    publish_status(state, state.status)
     {:ok, state, {:continue, :prepare_enabled}}
   end
 
   @impl true
   def handle_continue(:prepare_enabled, state) do
+    status = initial_status(state.backend, state.model, state.vad_model, state.model_opts)
+    state = %{state | status: status}
+    publish_status(state, status)
     if Speech.enabled?(), do: send(self(), :prepare_enabled)
     {:noreply, state}
   end

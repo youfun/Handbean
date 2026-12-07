@@ -31,16 +31,18 @@ defmodule Handbean.Schedule.Clock do
   def init(_opts) do
     state = %{timer: nil, busy_retries: %{}}
 
-    state =
-      if enabled?() do
-        now = Handbean.Schedule.now()
-        recover_unknown(now)
-        schedule(state, now)
-      else
-        state
-      end
+    if enabled?() do
+      {:ok, state, {:continue, :bootstrap}}
+    else
+      {:ok, state}
+    end
+  end
 
-    {:ok, state}
+  @impl true
+  def handle_continue(:bootstrap, state) do
+    now = Handbean.Schedule.now()
+    recover_unknown(now)
+    {:noreply, schedule(state, now)}
   end
 
   @impl true

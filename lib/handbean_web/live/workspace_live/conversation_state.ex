@@ -176,38 +176,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
     socket
   end
 
-  def update_conv(socket, conv) do
-    conv_id = socket.assigns.current_conversation_id
-    ws_id = conversation_bucket(socket)
-    convs = socket.assigns.conversations_by_workspace
-    current_convs = Map.get(convs, ws_id, [])
-
-    updated =
-      Enum.map(current_convs, fn c ->
-        if conversation_id(c) == conv_id, do: conv, else: c
-      end)
-
-    updated_current =
-      case socket.assigns[:current_conversation] do
-        %{} = current ->
-          if conversation_id(current) == conv_id,
-            do: merge_conversation_state(current, socket),
-            else: current
-
-        other ->
-          other
-      end
-
-    socket =
-      socket
-      |> assign(:current_conversation, updated_current)
-      |> assign(:conversations_by_workspace, Map.put(convs, ws_id, updated))
-      |> ConversationSwitching.reload_conversation_stream()
-
-    persist_current_conversation(socket)
-    socket
-  end
-
   def select_file(socket, path, workspace_root, _opts \\ []) do
     EditorState.select_file(socket, path, workspace_root, &sync_conv_to/1)
   end
@@ -683,16 +651,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationState do
   end
 
   def maybe_auto_title(socket, _not_completed), do: socket
-
-  def trigger_auto_title(socket, message) when is_binary(message) do
-    AutoTitle.trigger(socket, message, current_conv_map(socket))
-  end
-
-  defdelegate titled?(title, source), to: AutoTitle
-
-  defdelegate show_provisional_title(socket, conversation_id, message),
-    to: AutoTitle,
-    as: :show_provisional
 
   defdelegate maybe_patch_page_title(socket, conv_id, title),
     to: AutoTitle,

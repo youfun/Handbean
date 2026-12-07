@@ -248,10 +248,6 @@ defmodule HandbeanWeb.WorkspaceLive.ConversationSwitching.ListProjection do
     |> Enum.sort_by(&(&1.pinned_at || ""), :desc)
   end
 
-  def archived_stream_count(stream_entries) when is_list(stream_entries) do
-    Enum.count(stream_entries, fn {_, conv} -> conv.archived end)
-  end
-
   def archived_conversation?(conversation) do
     Handbean.ConversationStore.archived_conversation?(conversation)
   end

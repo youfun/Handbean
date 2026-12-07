@@ -109,6 +109,10 @@ defmodule Handbean.Extension.HookPipeline do
   defp build_runner(opts) do
     registry = Keyword.get(opts, :registry, Handbean.Extension.Registry)
 
+    if registry == Handbean.Extension.Registry do
+      :ok = Handbean.Extension.HotReloader.await_ready()
+    end
+
     case Process.whereis(registry) do
       nil ->
         HookRunner.new()

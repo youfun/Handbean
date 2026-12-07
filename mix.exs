@@ -44,8 +44,9 @@ defmodule Handbean.MixProject do
       extra_applications: [:logger, :runtime_tools, :castore],
       # Mob flattens Hex apps onto `-pa`; `:castore` then is not an OTP lib
       # and `ensure_all_started(:handbean)` must not abort boot. Probe loads the
-      # Mozilla bundle from `priv/cacerts.pem` instead.
-      optional_applications: [:castore]
+      # Mozilla bundle from `priv/cacerts.pem` instead. `:ghostty` and
+      # `:whisper_cpp` are optional library apps loaded on demand.
+      optional_applications: [:castore, :ghostty, :whisper_cpp]
     ]
   end
 
@@ -91,7 +92,7 @@ defmodule Handbean.MixProject do
       {:websockex, "~> 0.5.1"},
       {:dns_cluster, "~> 0.3.1"},
       {:bandit, "~> 1.14"},
-      {:rustler_precompiled, "~> 0.10", override: true, optional: true},
+      {:rustler_precompiled, "~> 0.10", override: true, optional: true, runtime: false},
 
       # 程序依赖图 / 发布安全检查
       {:reach, "~> 2.6", only: [:dev, :test], runtime: false},
@@ -126,7 +127,7 @@ defmodule Handbean.MixProject do
       "test.quality": ["run test/support/credence_check.exs"],
       "assets.setup": ["cmd npm ci", "esbuild.install --if-missing"],
       "assets.build": ["esbuild handbean"],
-      "assets.deploy": ["esbuild handbean --minify", "phx.digest"]
+      "assets.deploy": ["phx.digest.clean --all", "esbuild handbean --minify", "phx.digest"]
     ]
   end
 
@@ -140,7 +141,7 @@ defmodule Handbean.MixProject do
            String.ends_with?(architecture, "-linux-gnu"))
 
     if supported?,
-      do: [{:whisper_cpp, "~> 0.5.0", optional: true, targets: :host}],
+      do: [{:whisper_cpp, "~> 0.5.0", optional: true, runtime: false, targets: :host}],
       else: []
   end
 
@@ -152,6 +153,7 @@ defmodule Handbean.MixProject do
        branch: "upgrade/ghostty-22fa134",
        compile: ghostty_compile_command(),
        optional: true,
+       runtime: false,
        targets: :host},
       {:zigler, "~> 0.16.0", runtime: false, optional: true, targets: :host}
     ]
@@ -171,8 +173,59 @@ defmodule Handbean.MixProject do
     [
       handbean: [
         include_erts: true,
-        include_executables_for: [:unix, :windows]
+        include_executables_for: [:unix, :windows],
+        applications: release_applications(),
+        steps: [:assemble, &prune_build_only_apps/1]
       ]
     ]
+  end
+
+  # Build-time/documentation apps pulled transitively by ghostty and whisper_cpp
+  # are never called at runtime. Mark them :none so they are never loaded or
+  # started, and prune their directories (~36 MB) after assembly. :inets is kept
+  # as :load so :httpd_util stays callable without starting its supervisor.
+  @release_excluded_apps [
+    :ex_doc,
+    :json_codec,
+    :json_spec,
+    :makeup,
+    :makeup_elixir,
+    :makeup_erlang,
+    :nimble_parsec,
+    :oxc,
+    :protoss,
+    :rustler_precompiled,
+    :zig_doc,
+    :zig_parser,
+    :zigler,
+    :zigler_precompiled
+  ]
+
+  defp release_applications do
+    build_lib = Path.join(Mix.Project.build_path(), "lib")
+
+    excluded =
+      for app <- @release_excluded_apps,
+          File.dir?(Path.join(build_lib, Atom.to_string(app))),
+          do: {app, :none}
+
+    loaded =
+      for app <- [:ghostty, :whisper_cpp],
+          File.dir?(Path.join(build_lib, Atom.to_string(app))),
+          do: {app, :load}
+
+    excluded ++ loaded ++ [inets: :load]
+  end
+
+  defp prune_build_only_apps(%Mix.Release{} = release) do
+    lib_dir = Path.join(release.path, "lib")
+
+    for app <- @release_excluded_apps,
+        props when is_list(props) <- [Map.get(release.applications, app)],
+        vsn when is_list(vsn) <- [Keyword.get(props, :vsn)] do
+      File.rm_rf!(Path.join(lib_dir, "#{app}-#{vsn}"))
+    end
+
+    release
   end
 end

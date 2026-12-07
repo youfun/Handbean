@@ -72,6 +72,44 @@ defmodule Handbean.ReleaseVersionTest do
     assert {_, 1} = run(root, ["verify-web", web])
   end
 
+  test "pruned release launch environments always select on-demand loading", %{root: root} do
+    for requested <- [nil, "interactive", "embedded"] do
+      env = [
+        {"HOME", root},
+        {"HANDBEAN_RUNTIME_DIR", Path.join(root, "runtime")},
+        {"SECRET_KEY_BASE", String.duplicate("release-mode-test", 4)},
+        {"RELEASE_MODE", requested}
+      ]
+
+      {output, status} =
+        case :os.type() do
+          {:win32, _} ->
+            template = Path.join(@root, "rel/env.bat.eex")
+
+            System.cmd(
+              "cmd",
+              ["/d", "/v:on", "/c", "call \"#{template}\" && echo !RELEASE_MODE!"],
+              env: env
+            )
+
+          {:unix, _} ->
+            System.cmd(
+              "sh",
+              [
+                "-c",
+                ". \"$1\"; printf '%s' \"$RELEASE_MODE\"",
+                "sh",
+                Path.join(@root, "rel/env.sh.eex")
+              ],
+              env: env
+            )
+        end
+
+      assert status == 0
+      assert String.trim(output) == "interactive"
+    end
+  end
+
   test "APK verification handles large entry listings without pipefail false negatives", %{
     root: root
   } do

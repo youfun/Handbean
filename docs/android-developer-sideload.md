@@ -79,7 +79,7 @@ bash script/pack_android_apks.sh --developer
 
 ```bash
 mix mob.pack_apk --abi arm64-v8a --developer-sideload --no-install \
-  --output artifacts/Handbean-Developer-arm64-v8a.apk
+  --output artifacts/Handbean-android-developer-linux-arm64-v8a.apk
 ```
 
 Developer 与 foundation-test 参数互斥；非 ARM64 Developer 构建会在执行昂贵编译前
@@ -89,9 +89,12 @@ Developer 与 foundation-test 参数互斥；非 ARM64 Developer 构建会在执
 
 GitHub Actions 和正式 GitHub Release 分开上传三种 Android 资产：
 
-- `Handbean-arm64-v8a.apk`：标准 ARM64 手机包；
-- `Handbean-x86_64.apk`：标准 ChromeOS / x86_64 模拟器包；
-- `Handbean-Developer-arm64-v8a.apk`：仅 ARM64 的 Developer / Sideload 包。
+- `Handbean-android-arm64-v8a.apk`：标准 ARM64 手机包；
+- `Handbean-android-x86_64.apk`：标准 ChromeOS / x86_64 模拟器包；
+- `Handbean-android-developer-linux-arm64-v8a.apk`：仅 ARM64、内置 Termux/Bionic Linux 用户空间的 Developer / Sideload 包。
+
+Developer 文件名中的 `linux` 表示为 Android/Bionic 构建的 Termux Linux 用户空间，
+不是 Alpine/Ubuntu 虚拟机，也不代表可以直接运行任意 glibc Linux 二进制。
 
 CI 先构建 Developer 包，再构建标准包，以验证前一次打包留下的 profile 或资产不会进入
 标准 APK。Developer 和标准包使用不同 application ID，可同时安装；它们不能相互升级，

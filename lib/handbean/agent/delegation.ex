@@ -108,11 +108,6 @@ defmodule Handbean.Agent.Delegation do
     end
   end
 
-  @doc "Forward a user approval decision to a child awaiting approval."
-  def resume_child(parent_id, child_ref, decisions) when is_list(decisions) do
-    call({:resume_child, parent_id, child_ref, decisions})
-  end
-
   @doc """
   Continue an interrupted child without replaying committed tool effects.
 
@@ -419,34 +414,6 @@ defmodule Handbean.Agent.Delegation do
 
       true ->
         {:reply, {:error, "subagent cannot be resumed while it is running or at capacity"}, state}
-    end
-  end
-
-  def handle_call({:resume_child, parent_id, ref, decisions}, _from, state) do
-    with {:ok, session} <- Job.owned_session(state, parent_id, ref),
-         %{status: :awaiting_approval} = job <- state.jobs[session.id] do
-      case Handbean.Agent.Runner.resume(job.id, decisions) do
-        :ok ->
-          cancel_timer(job.approval_timer)
-          remaining = max(job.remaining_ms, 1_000)
-          timer = Process.send_after(self(), {:deadline, job.id, job.run_id}, remaining)
-
-          job = %{
-            job
-            | status: :running,
-              approval_timer: nil,
-              timer: timer,
-              deadline_at: now() + remaining
-          }
-
-          {:reply, :ok, Job.put(state, job)}
-
-        error ->
-          {:reply, error, state}
-      end
-    else
-      {:error, _} = error -> {:reply, error, state}
-      _ -> {:reply, {:error, :not_awaiting_approval}, state}
     end
   end
 

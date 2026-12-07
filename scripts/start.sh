@@ -13,7 +13,11 @@ usage() {
 }
 
 # Accept --lan and -LanHost in any letter case, matching the Windows start.bat flag.
-lan_option="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+if [[ $# -gt 0 ]]; then
+  lan_option="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+else
+  lan_option=""
+fi
 case "$lan_option" in
   --lan|-lanhost)
     if [[ $# -ne 2 || -z "$2" || "$2" == -* || "$2" == *[/:[:space:]]* ]]; then
@@ -45,6 +49,8 @@ fi
 cd "$release_dir"
 
 export PHX_SERVER=true
+export RELEASE_MODE="${RELEASE_MODE:-interactive}"
+export RELEASE_DISTRIBUTION="${RELEASE_DISTRIBUTION:-none}"
 export PORT="${PORT:-5008}"
 export PHX_HOST="${PHX_HOST:-localhost}"
 export DATABASE_PATH="${DATABASE_PATH:-$HOME/.handbean/handbean.db}"
@@ -69,7 +75,7 @@ if [[ "${HANDBEAN_PUBLIC_BIND:-0}" == 1 && -z "${HANDBEAN_ACCESS_PASSWORD:-}" ]]
   fi
 fi
 
-mkdir -p "$HOME/.handbean"
+[[ -d "$HOME/.handbean" ]] || mkdir -p "$HOME/.handbean"
 
 secret_file="$HOME/.handbean/secret_key_base"
 if [[ -z "${SECRET_KEY_BASE:-}" && -s "$secret_file" ]]; then

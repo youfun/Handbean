@@ -370,8 +370,13 @@ defmodule Handbean.Tool.Registry do
         read_concurrency: true
       ])
 
+    {:ok, %{tools: %{}, active_sets: %{}}, {:continue, :seed_builtins}}
+  end
+
+  @impl true
+  def handle_continue(:seed_builtins, state) do
     tools =
-      Enum.reduce(host_tool_modules(), %{}, fn mod, acc ->
+      Enum.reduce(host_tool_modules(), state.tools, fn mod, acc ->
         entry = build_module_entry(mod, nil)
         Map.put(acc, entry.name, entry)
       end)
@@ -380,9 +385,9 @@ defmodule Handbean.Tool.Registry do
       "[ToolRegistry] Registered #{map_size(tools)} tools: #{inspect(Map.keys(tools))}"
     )
 
-    state = %{tools: tools, active_sets: %{}}
-    :ok = publish_snapshot(state)
-    {:ok, state}
+    new_state = %{state | tools: tools}
+    :ok = publish_snapshot(new_state)
+    {:noreply, new_state}
   end
 
   @impl true

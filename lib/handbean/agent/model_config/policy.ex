@@ -4,14 +4,6 @@ defmodule Handbean.Agent.ModelConfig.Policy do
   alias Handbean.Agent.ModelConfig.Loader
 
   @doc """
-  Returns the path to the workspace-level settings file that contains model policy.
-  """
-  @spec workspace_policy_path(Path.t()) :: Path.t()
-  def workspace_policy_path(workspace_root) do
-    Handbean.WorkspaceSettings.path(workspace_root)
-  end
-
-  @doc """
   Load the workspace-level model access policy.
 
   Returns:

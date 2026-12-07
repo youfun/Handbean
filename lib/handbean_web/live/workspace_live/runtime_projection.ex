@@ -13,7 +13,6 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
   alias HandbeanWeb.WorkspaceLive.RuntimeProjection.Timeline
 
   defdelegate timeline_insert(socket, entry, opts \\ []), to: Timeline
-  defdelegate reconcile_handoffs(socket, entries), to: Timeline
   defdelegate reconcile_transcript(socket, entries), to: Timeline
   defdelegate mark_revert_confirm(socket, change_id), to: Timeline
   defdelegate refresh_file_change(socket, id), to: Timeline
@@ -22,7 +21,6 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
   defdelegate finalize_assistant(socket), to: Timeline
   defdelegate update_messages(socket, chunk), to: Timeline
   defdelegate update_status(socket, overrides), to: Timeline
-  defdelegate maybe_update_status(socket, overrides), to: Timeline
   defdelegate usage_tokens(usage), to: Timeline
   defdelegate payload_value(payload, key, default \\ nil), to: Timeline
   defdelegate safe_status(value), to: Timeline
@@ -922,19 +920,6 @@ defmodule HandbeanWeb.WorkspaceLive.RuntimeProjection do
     end
   catch
     :exit, _ -> []
-  end
-
-  def maybe_skip_message_delta_events(events, true), do: events
-
-  def maybe_skip_message_delta_events(events, false) do
-    Enum.reject(events, &(&1.kind == :message_delta))
-  end
-
-  def timeline_has_assistant_message?(timeline) do
-    Enum.any?(timeline, fn entry ->
-      Map.get(entry, "content_type") == "assistant_msg" or
-        Map.get(entry, :content_type) == "assistant_msg"
-    end)
   end
 
   def streaming_assistant_message_id(timeline, run_id) do

@@ -412,15 +412,6 @@ defmodule HandbeanWeb.SettingsLive do
     end
   end
 
-  def tab_icon(:model_ai), do: "🧠"
-  def tab_icon(:workspace_models), do: "▦"
-  def tab_icon(:workspace_memory), do: "◉"
-  def tab_icon(:available_models), do: "🔧"
-  def tab_icon(:ui), do: "🎨"
-  def tab_icon(:sns), do: "📡"
-  def tab_icon(:tools), do: "🔒"
-  def tab_icon(:security), do: "🛡️"
-
   defp application_version do
     case Application.spec(:handbean, :vsn) do
       nil -> "unknown"

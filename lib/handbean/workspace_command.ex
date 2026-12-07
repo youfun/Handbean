@@ -133,18 +133,38 @@ defmodule Handbean.WorkspaceCommand do
   @impl true
   def init(_opts) do
     Process.flag(:trap_exit, true)
+    state = %{operations: %{}, refs: %{}}
 
+    if Keyword.get(Application.get_env(:handbean, __MODULE__, []), :async_recovery?, true) do
+      {:ok, state, {:continue, :recover_interrupted}}
+    else
+      case recover_interrupted_commands() do
+        :ok -> {:ok, state}
+        {:error, reason} -> {:stop, {:workspace_command_recovery_failed, reason}}
+      end
+    end
+  end
+
+  @impl true
+  def handle_continue(:recover_interrupted, state) do
+    case recover_interrupted_commands() do
+      :ok -> {:noreply, state}
+      {:error, reason} -> {:stop, {:workspace_command_recovery_failed, reason}, state}
+    end
+  end
+
+  defp recover_interrupted_commands do
     case ConversationTranscriptStore.interrupt_workspace_commands(interrupted_text()) do
       {:ok, conversation_ids} ->
         Enum.each(conversation_ids, &broadcast_updated/1)
         send(self(), :recover_agent_responses)
-        {:ok, %{operations: %{}, refs: %{}}}
+        :ok
 
       {:error, :unsupported} ->
-        {:ok, %{operations: %{}, refs: %{}}}
+        :ok
 
       {:error, reason} ->
-        {:stop, {:workspace_command_recovery_failed, reason}}
+        {:error, reason}
     end
   end
 

@@ -234,10 +234,6 @@ defmodule Handbean.Agent.Provider.Cursor.Proto do
     finish(encode_message(1, encode_message(1, user_message)))
   end
 
-  def encode_resume_action do
-    finish(encode_message(2, <<>>))
-  end
-
   def encode_user_message(text, message_id) do
     [encode_string(1, text), encode_string(2, message_id)] |> finish()
   end

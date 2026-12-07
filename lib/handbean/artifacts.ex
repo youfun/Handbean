@@ -14,8 +14,6 @@ defmodule Handbean.Artifacts do
   @slug ~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/
   @goal_slugs ~w(goal plan tasks)
 
-  def goal_slugs, do: @goal_slugs
-
   def list(conversation_id) when is_binary(conversation_id) do
     query =
       from c in Conversation,

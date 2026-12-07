@@ -17,8 +17,6 @@ defmodule Handbean.Agent.WorkDigest do
 
   def history(digest, path), do: Map.get(digest.files, path, [])
 
-  def changed?(digest), do: digest.files != %{}
-
   def returns(hashes) when is_list(hashes) do
     hashes
     |> Enum.with_index()

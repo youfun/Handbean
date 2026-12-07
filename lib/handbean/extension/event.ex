@@ -82,14 +82,6 @@ defmodule Handbean.Extension.Event do
   def known_event?(name) when name in @known_events, do: true
   def known_event?(_), do: false
 
-  @doc "Alias for known_event?/1."
-  @spec valid_event?(atom()) :: boolean()
-  def valid_event?(name), do: known_event?(name)
-
-  @doc "Returns the list of all known event names."
-  @spec list_known_events() :: [atom()]
-  def list_known_events, do: @known_events
-
   @doc "Only intent phases may block or transform; lifecycle notifications are read-only."
   def blockable?(name), do: name in [:before_agent_start, :tool_call, :context]
 

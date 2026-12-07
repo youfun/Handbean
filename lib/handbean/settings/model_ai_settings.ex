@@ -142,19 +142,6 @@ defmodule Handbean.Settings.ModelAISettings do
     Keyword.put(opts, :subagent, resolve_subagent(settings))
   end
 
-  @doc "Drop a memory model that is no longer in the catalog."
-  @spec drop_unknown_memory_model(t(), (String.t() -> boolean())) :: t()
-  def drop_unknown_memory_model(%__MODULE__{} = settings, known?)
-      when is_function(known?, 1) do
-    model = settings.om_model
-
-    if is_binary(model) and model != "" and not known?.(model) do
-      %{settings | om_model: nil, om_reasoning: nil}
-    else
-      settings
-    end
-  end
-
   @doc """
   Resolve the advisor object carried by one settings layer.
 

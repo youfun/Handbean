@@ -9,18 +9,13 @@ defmodule Handbean.Application do
 
   @impl true
   def start(_type, _args) do
-    case Handbean.Agent.ModelConfig.ensure_config() do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("[Handbean] model config skipped: #{reason}")
-    end
-
     children =
       [
         Application.fetch_env!(:handbean, :telemetry_adapter),
         Handbean.Storage.Health,
         Handbean.StorageLock,
         Handbean.Repo,
-        {Ecto.Migrator,
+        {Handbean.ReleaseMigrator,
          repos: Application.fetch_env!(:handbean, :ecto_repos), skip: skip_migrations?()},
         {DNSCluster, query: Application.get_env(:handbean, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: Handbean.PubSub},
@@ -52,10 +47,11 @@ defmodule Handbean.Application do
         Handbean.Search.Watcher,
         {Handbean.Extension.HotReloader,
          enabled: Application.get_env(:handbean, :extension_hot_reload, true),
-         trusted_project?: Handbean.ProjectTrust.enabled?()}
+         trusted_project?: Handbean.ProjectTrust.enabled?(),
+         async_bootstrap: true}
       ] ++
         terminal_children() ++
-        browser_children() ++
+        browser_core_children() ++
         [
           Handbean.SessionSupervisor,
           Handbean.AgentRunSupervisor,
@@ -76,6 +72,8 @@ defmodule Handbean.Application do
         ] ++
         mcp_children() ++
         [Handbean.EndpointAdapter.implementation()] ++
+        [boot_warmup_child()] ++
+        browser_relay_children() ++
         recovery_children() ++
         [Handbean.RemoteCI.Dispatcher]
 
@@ -112,31 +110,12 @@ defmodule Handbean.Application do
     end
   end
 
-  defp browser_children do
+  defp browser_core_children do
     :ok = Handbean.Tool.Builtin.Browser.fix_backend!()
 
     case Handbean.Host.browser_backend() do
       :cli ->
-        relay_children =
-          if Application.get_env(:handbean, :chrome_control, true) do
-            [
-              Handbean.Browser.ChromeRelay.Server,
-              {Bandit,
-               plug: Handbean.Browser.ChromeRelay.Router,
-               scheme: :http,
-               ip: {127, 0, 0, 1},
-               port: Application.get_env(:handbean, :chrome_relay_port, 17_688),
-               startup_log: false,
-               thousand_island_options: [
-                 supervisor_options: [name: Handbean.Browser.ChromeRelay.Listener]
-               ],
-               websocket_options: [max_frame_size: 1_048_576]}
-            ]
-          else
-            []
-          end
-
-        [Handbean.Browser.Registry, Handbean.Browser.Supervisor] ++ relay_children
+        [Handbean.Browser.Registry, Handbean.Browser.Supervisor]
 
       :webview ->
         [
@@ -147,6 +126,73 @@ defmodule Handbean.Application do
       _ ->
         []
     end
+  end
+
+  defp browser_relay_children do
+    if Handbean.Host.browser_backend() == :cli and
+         Application.get_env(:handbean, :chrome_control, true) do
+      [
+        Handbean.Browser.ChromeRelay.Server,
+        {Bandit,
+         plug: Handbean.Browser.ChromeRelay.Router,
+         scheme: :http,
+         ip: {127, 0, 0, 1},
+         port: Application.get_env(:handbean, :chrome_relay_port, 17_688),
+         startup_log: false,
+         thousand_island_options: [
+           supervisor_options: [name: Handbean.Browser.ChromeRelay.Listener]
+         ],
+         websocket_options: [max_frame_size: 1_048_576]}
+      ]
+    else
+      []
+    end
+  end
+
+  @prewarm_web_modules [
+    HandbeanWeb.Router,
+    HandbeanWeb.Access,
+    HandbeanWeb.Locale,
+    HandbeanWeb.Layouts,
+    HandbeanWeb.WorkspaceLive,
+    HandbeanWeb.WorkspaceLive.Bootstrap,
+    HandbeanWeb.WorkspaceLive.ModelSelection,
+    HandbeanWeb.WorkspaceLive.WorkspaceNavigation,
+    HandbeanWeb.WorkspaceLive.ConversationState,
+    HandbeanWeb.WorkspaceLive.ConversationSwitching,
+    HandbeanWeb.WorkspaceLive.ConversationRouting,
+    HandbeanWeb.WorkspaceLive.RuntimeProjection,
+    HandbeanWeb.WorkspaceLive.SidebarComponents,
+    HandbeanWeb.WorkspaceLive.SidebarListComponents,
+    HandbeanWeb.WorkspaceLive.ChatComponents,
+    HandbeanWeb.WorkspaceLive.ChatTimelineComponents,
+    HandbeanWeb.WorkspaceLive.ChatComposerComponents,
+    HandbeanWeb.WorkspaceLive.WorkspaceComponents,
+    HandbeanWeb.WorkspaceLive.OverlayComponents,
+    Handbean.WorkspaceStore,
+    Handbean.ConversationStore,
+    Handbean.Settings.UI
+  ]
+
+  defp boot_warmup_child do
+    Supervisor.child_spec(
+      {Task, &run_boot_warmup/0},
+      id: Handbean.BootWarmup,
+      restart: :temporary
+    )
+  end
+
+  defp run_boot_warmup do
+    case Handbean.Agent.ModelConfig.ensure_config() do
+      :ok -> :ok
+      {:error, reason} -> Logger.warning("[Handbean] model config skipped: #{reason}")
+    end
+
+    if :code.get_mode() == :interactive do
+      _ = :code.ensure_modules_loaded(@prewarm_web_modules)
+    end
+
+    :ok
   end
 
   defp mcp_children do

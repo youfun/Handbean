@@ -186,9 +186,6 @@ defmodule Handbean.Agent.Provider.Cursor.Transport do
 
   def open?(%__MODULE__{open?: open?}), do: open?
 
-  def queued_bytes(%__MODULE__{send_queue: %FlowControl{queue: queue}}), do: byte_size(queue)
-  def queued_bytes(_), do: 0
-
   defp flush_ops(transport, []), do: {:ok, transport}
 
   defp flush_ops(transport, [{:data, chunk} | rest]) do

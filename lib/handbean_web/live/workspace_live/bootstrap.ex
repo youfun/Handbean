@@ -71,7 +71,9 @@ defmodule HandbeanWeb.WorkspaceLive.Bootstrap do
     boot = boot_location(params, workspaces, default_ws, conversations_by_ws)
 
     Handbean.Workspace.ensure_root!()
-    if is_binary(boot.workspace_root), do: prewarm_search(boot.workspace_root)
+
+    if connected?(socket) and is_binary(boot.workspace_root),
+      do: prewarm_search(boot.workspace_root)
 
     models = ModelSelection.boot(boot.model_root)
     available_models = models.available_models

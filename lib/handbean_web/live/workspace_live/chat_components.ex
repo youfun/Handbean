@@ -8,27 +8,6 @@ defmodule HandbeanWeb.WorkspaceLive.ChatComponents do
   alias HandbeanWeb.WorkspaceLive.ChatTimelineComponents
   alias HandbeanWeb.WorkspaceLive.SidebarCheckoutComponents
 
-  attr :attachments, :any, default: []
-  attr :entry_id, :any, required: true
-
-  def attachment_gallery(assigns) do
-    ~H"""
-    <ChatTimelineComponents.attachment_gallery
-      attachments={@attachments}
-      entry_id={@entry_id}
-    />
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :report, :map, required: true
-
-  def subagent_report_card(assigns) do
-    ~H"""
-    <ChatTimelineComponents.subagent_report_card id={@id} report={@report} />
-    """
-  end
-
   attr :add_project_form, :any, required: true
   attr :artifacts, :map, required: true
   attr :available_clis, :any, default: []

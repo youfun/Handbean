@@ -114,11 +114,17 @@ Open `http://localhost:5002` in your browser and select a workspace directory to
 
 ### Build and run a production Web UI
 
-On Linux or macOS, choose the target matching the build machine
-(`linux-x86_64`, `linux-arm64`, or `macos-arm64`):
+On Linux or macOS, the standalone build script detects the native target
+(`linux-x86_64`, `linux-arm64`, or `macos-arm64`) and creates a production release
+and archive. It **does not start a server**:
 
 ```bash
-bash scripts/pack_webui.sh linux-x86_64
+bash scripts/build_webui.sh
+```
+
+After a successful build, start it separately when needed:
+
+```bash
 bash scripts/start.sh                     # local access only
 # Or, instead of the previous command:
 bash scripts/start.sh --lan 192.168.1.10   # trusted LAN, prompts for a password

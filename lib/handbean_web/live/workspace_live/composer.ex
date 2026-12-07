@@ -189,13 +189,6 @@ defmodule HandbeanWeb.WorkspaceLive.Composer do
 
   defp drafts(socket), do: socket.assigns[:composer_drafts] || %{}
 
-  def materialize_uploads(socket) do
-    case materialize_uploads_result(socket) do
-      {:ok, socket} -> socket
-      {:error, socket} -> socket
-    end
-  end
-
   def materialize_uploads_result(socket) do
     workspace_root = socket.assigns[:workspace_root]
 

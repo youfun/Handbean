@@ -75,7 +75,6 @@ defmodule Handbean.MCP.Protocol do
 
   @legacy_versions ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
   @modern_version "2026-07-28"
-  @supported_versions [@modern_version | @legacy_versions]
 
   @doc """
   Protocol version sent on a stateless `2026-07-28` request.
@@ -88,13 +87,6 @@ defmodule Handbean.MCP.Protocol do
   """
   @spec latest_legacy_version() :: binary()
   def latest_legacy_version, do: "2025-11-25"
-
-  @doc """
-  Versions Handbean can continue with after the server picks one.
-  """
-  @spec supported_version?(binary()) :: boolean()
-  def supported_version?(version) when is_binary(version), do: version in @supported_versions
-  def supported_version?(_), do: false
 
   @doc """
   Handshake revisions. `2026-07-28` is not negotiated through `initialize`.

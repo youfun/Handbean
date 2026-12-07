@@ -102,8 +102,6 @@ defmodule Handbean.Agent.Provider.Cursor.Native do
     end
   end
 
-  def shell_stream_control?(kind), do: kind == :shell_stream
-
   defp map_named(candidates, names, default_name, input) do
     case Enum.find(candidates, &MapSet.member?(names, &1)) do
       nil -> {:reject, "No Handbean tool available for Cursor native #{default_name}"}

@@ -180,6 +180,12 @@ defmodule Handbean.ChangeSnapshot do
   def diff_lines(old, new) when is_binary(old) and is_binary(new) do
     old
     |> line_diff(new)
+    |> diff_lines_from_chunks()
+  end
+
+  @spec diff_lines_from_chunks([{:eq | :del | :ins, [binary()]}]) :: [map()]
+  def diff_lines_from_chunks(diff) when is_list(diff) do
+    diff
     |> clip_diff_context()
     |> Enum.flat_map(fn
       {:eq, lines} -> Enum.map(lines, &%{"type" => "eq", "text" => &1})

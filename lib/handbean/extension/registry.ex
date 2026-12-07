@@ -140,33 +140,6 @@ defmodule Handbean.Extension.Registry do
     |> Enum.filter(fn ext -> event_name in ext.hooks end)
   end
 
-  @spec list_declared_tools(atom() | pid()) :: [map()]
-  def list_declared_tools(registry) do
-    registry
-    |> list_active()
-    |> Enum.flat_map(fn ext ->
-      Enum.map(ext.tools, fn tool -> Map.put(tool, :extension_name, ext.name) end)
-    end)
-  end
-
-  @spec list_declared_commands(atom() | pid()) :: [map()]
-  def list_declared_commands(registry) do
-    registry
-    |> list_active()
-    |> Enum.flat_map(fn ext ->
-      Enum.map(ext.commands, fn cmd -> Map.put(cmd, :extension_name, ext.name) end)
-    end)
-  end
-
-  @spec list_declared_providers(atom() | pid()) :: [map()]
-  def list_declared_providers(registry) do
-    registry
-    |> list_active()
-    |> Enum.flat_map(fn ext ->
-      Enum.map(ext.providers, fn prov -> Map.put(prov, :extension_name, ext.name) end)
-    end)
-  end
-
   @doc "Commit scoped commands and providers without changing legacy tool/hook ownership."
   def commit_capabilities(registry, extension, capabilities) do
     Agent.update(registry, fn state ->

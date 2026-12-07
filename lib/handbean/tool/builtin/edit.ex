@@ -437,8 +437,6 @@ defmodule Handbean.Tool.Builtin.Edit do
 
   # ── Diff ──
 
-  @diff_context_lines 3
-
   defp compute_diff(old, new) when old == new, do: %{content: nil, first_changed_line: nil}
 
   defp compute_diff(old, new) do
@@ -471,74 +469,7 @@ defmodule Handbean.Tool.Builtin.Edit do
   defp diff_to_lines(%{content: []}), do: nil
 
   defp diff_to_lines(%{content: diff}) do
-    diff
-    |> clip_diff_context()
-    |> Enum.flat_map(fn
-      {:eq, lines} -> Enum.map(lines, &%{"type" => "eq", "text" => &1})
-      {:del, lines} -> Enum.map(lines, &%{"type" => "del", "text" => &1})
-      {:ins, lines} -> Enum.map(lines, &%{"type" => "ins", "text" => &1})
-      {:skip, count} -> [%{"type" => "skip", "text" => "... #{count} unchanged lines ..."}]
-    end)
-  end
-
-  # ── Diff context clipping ──
-
-  defp clip_diff_context(diff) do
-    change_indices =
-      diff
-      |> Enum.with_index()
-      |> Enum.filter(fn {{type, _lines}, _i} -> type != :eq end)
-      |> Enum.map(fn {_chunk, i} -> i end)
-
-    if change_indices == [] do
-      diff
-    else
-      first = hd(change_indices)
-      last = List.last(change_indices)
-      ctx = @diff_context_lines
-
-      Enum.flat_map(Enum.with_index(diff), fn {{type, lines}, i} ->
-        case type do
-          :eq ->
-            cond do
-              i < first -> clip_before(lines, ctx)
-              i > last -> clip_after(lines, ctx)
-              true -> clip_middle(lines, ctx)
-            end
-
-          :del ->
-            [{:del, lines}]
-
-          :ins ->
-            [{:ins, lines}]
-        end
-      end)
-    end
-  end
-
-  defp clip_before(lines, ctx) when length(lines) <= ctx, do: [{:eq, lines}]
-
-  defp clip_before(lines, ctx) do
-    keep = Enum.take(lines, -ctx)
-    skipped = length(lines) - ctx
-    [{:skip, skipped}, {:eq, keep}]
-  end
-
-  defp clip_after(lines, ctx) when length(lines) <= ctx, do: [{:eq, lines}]
-
-  defp clip_after(lines, ctx) do
-    keep = Enum.take(lines, ctx)
-    skipped = length(lines) - ctx
-    [{:eq, keep}, {:skip, skipped}]
-  end
-
-  defp clip_middle(lines, ctx) when length(lines) <= ctx * 2, do: [{:eq, lines}]
-
-  defp clip_middle(lines, ctx) do
-    head = Enum.take(lines, ctx)
-    tail = Enum.take(lines, -ctx)
-    skipped = length(lines) - ctx * 2
-    [{:eq, head}, {:skip, skipped}, {:eq, tail}]
+    Handbean.ChangeSnapshot.diff_lines_from_chunks(diff)
   end
 
   # ── Binary detection ──

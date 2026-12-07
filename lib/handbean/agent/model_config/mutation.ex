@@ -448,16 +448,6 @@ defmodule Handbean.Agent.ModelConfig.Mutation do
     end)
   end
 
-  @doc """
-  Update the API key for a provider.
-
-  Supports literal keys and `env:VAR_NAME` references.
-  """
-  @spec update_api_key(String.t(), String.t()) :: :ok | {:error, String.t()}
-  def update_api_key(provider_id, api_key) when is_binary(api_key) do
-    update_provider(provider_id, %{"apiKey" => api_key})
-  end
-
   # ──────────────────────────────────────────────────────────────
   # Write helpers: load / validate / write
   # ──────────────────────────────────────────────────────────────

@@ -710,18 +710,6 @@ defmodule Handbean.Memory.MemoryStore do
     end)
   end
 
-  @doc """
-  Clean up expired short-term engrams.
-  """
-  @spec cleanup_expired() :: {integer(), nil}
-  def cleanup_expired do
-    {count, _} =
-      from(e in Engram, where: e.short_term == true and e.expires_at < ^DateTime.utc_now())
-      |> Repo.delete_all()
-
-    {count, nil}
-  end
-
   defp lifecycle_counts(query, now) do
     query
     |> select([engram], %{

@@ -11,13 +11,6 @@ defmodule Handbean.Uploads do
   alias Handbean.Attachments.{Access, Imported}
   alias Handbean.Security.PathValidator
 
-  @allowed_mime_types ~w(image/png image/jpeg image/gif image/webp text/plain text/markdown application/json text/csv text/x-source)
-
-  @spec allowed_mime_type?(String.t()) :: boolean()
-  def allowed_mime_type?(mime_type) when is_binary(mime_type) do
-    mime_type in @allowed_mime_types
-  end
-
   @spec allowed_ext(String.t()) :: String.t() | nil
   def allowed_ext("image/png"), do: "png"
   def allowed_ext("image/jpeg"), do: "jpg"

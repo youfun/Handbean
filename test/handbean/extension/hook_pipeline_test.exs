@@ -5,6 +5,66 @@ defmodule Handbean.Extension.HookPipelineTest do
   alias Handbean.Extension.Event
   alias Handbean.Extension.Registry, as: ExtRegistry
 
+  @tag :tmp_dir
+  test "the first run waits for asynchronously loaded blocking hooks", %{tmp_dir: root} do
+    reloader = Handbean.Extension.HotReloader
+    :ok = Supervisor.terminate_child(Handbean.Supervisor, reloader)
+    :ok = ExtRegistry.reset(ExtRegistry)
+
+    on_exit(fn ->
+      if pid = Process.whereis(reloader), do: GenServer.stop(pid)
+      ExtRegistry.reset(ExtRegistry)
+      Supervisor.restart_child(Handbean.Supervisor, reloader)
+    end)
+
+    dir = Path.join(root, ".handbean/extensions/bootguard")
+    File.mkdir_p!(dir)
+
+    File.write!(
+      Path.join(dir, "extension.json"),
+      Handbean.JSON.encode!(%{
+        "name" => "bootguard",
+        "entry" => "guard.ex",
+        "hooks" => ["before_agent_start"]
+      })
+    )
+
+    test_pid = self() |> :erlang.pid_to_list() |> to_string()
+
+    File.write!(Path.join(dir, "guard.ex"), """
+    defmodule BootGuard do
+      send(:erlang.list_to_pid(~c"#{test_pid}"), {:compiling, self()})
+      receive do
+        :finish_compile -> :ok
+      end
+      def handle_event(_event, _context), do: {:halt, "blocked by bootguard"}
+    end
+    """)
+
+    {:ok, _pid} =
+      reloader.start_link(
+        project: root,
+        user_home: root,
+        enabled: false,
+        preload: true,
+        async_bootstrap: true,
+        trusted_project?: true
+      )
+
+    assert_receive {:compiling, compiler}, 5_000
+    on_exit(fn -> send(compiler, :finish_compile) end)
+
+    hook = Task.async(fn -> HookPipeline.run("first-run", {:before_agent_start, %{}}) end)
+
+    try do
+      assert Task.yield(hook, 50) == nil
+    after
+      send(compiler, :finish_compile)
+    end
+
+    assert {:block, "blocked by bootguard"} = Task.await(hook)
+  end
+
   describe "run/2 — no registered extensions" do
     test "returns :ok when no hooks match" do
       assert HookPipeline.run("session-1", {:run_start, %{}}) == :ok

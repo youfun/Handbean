@@ -110,7 +110,6 @@ defmodule Handbean.ConversationStore do
   def search_entries(workspace_id, opts),
     do: Handbean.ConversationStore.EntrySearch.search(workspace_id, opts)
 
-  def list_free_metadata, do: Projection.list_free_metadata()
   def fetch_summaries, do: Projection.fetch_summaries()
 
   def list_summaries(workspace_id) when is_binary(workspace_id),
@@ -294,48 +293,6 @@ defmodule Handbean.ConversationStore do
     end
   end
 
-  @doc "Bind one external channel to a conversation without persisting recipient or credential data."
-  @spec bind_channel(String.t(), map() | keyword()) :: {:ok, map()} | {:error, atom()}
-  def bind_channel(id, binding) when is_binary(id) do
-    with {:ok, normalized} <- normalize_channel_binding(binding) do
-      timestamp = now()
-
-      query =
-        from conversation in Conversation,
-          where:
-            conversation.id == ^id and conversation.status == "active" and
-              is_nil(conversation.channel_binding)
-
-      result =
-        WriteTransaction.run(fn ->
-          case Repo.update_all(query, set: [channel_binding: normalized, updated_at: timestamp]) do
-            {1, _rows} ->
-              case fetch_row(id) do
-                {:ok, row} -> {:bound, metadata_map(row)}
-                {:error, reason} -> Repo.rollback(reason)
-              end
-
-            {0, _rows} ->
-              existing_channel_binding(id, normalized)
-          end
-        end)
-
-      case result do
-        {:ok, {:bound, metadata}} ->
-          :ok = broadcast_updated(id)
-          {:ok, metadata}
-
-        {:ok, other} ->
-          other
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
-  end
-
-  def bind_channel(_id, _binding), do: {:error, :invalid_channel_binding}
-
   def normalize_title(title) when is_binary(title) do
     normalized =
       title
@@ -419,24 +376,6 @@ defmodule Handbean.ConversationStore do
     _error in Exqlite.Error -> {:error, :constraint}
   end
 
-  def ensure_for_workspaces(workspaces) do
-    Map.new(workspaces, fn workspace ->
-      id = workspace["id"]
-
-      conversations =
-        case list_for_workspace(id) do
-          [] ->
-            {:ok, conversation} = create(id, checkout_path: workspace["default_checkout_path"])
-            [conversation]
-
-          existing ->
-            existing
-        end
-
-      {id, conversations}
-    end)
-  end
-
   def append_message(conversation_id, entry) when is_map(entry) do
     case Handbean.ConversationTranscriptStore.append(conversation_id, entry) do
       {:ok, _entry} -> :ok
@@ -453,10 +392,6 @@ defmodule Handbean.ConversationStore do
 
   def load_messages_result(conversation_id) when is_binary(conversation_id) do
     Handbean.ConversationTranscriptStore.list(conversation_id)
-  end
-
-  def replace_messages(conversation_id, entries) when is_list(entries) do
-    Handbean.ConversationTranscriptStore.replace_all(conversation_id, entries)
   end
 
   def load_files(conversation_id) when is_binary(conversation_id),
@@ -621,13 +556,8 @@ defmodule Handbean.ConversationStore do
   def get_token_usage_excluding_run(conversation_id, run_id),
     do: Usage.get_token_usage_excluding_run(conversation_id, run_id)
 
-  def add_token_usage(conversation_id, usage), do: Usage.add_token_usage(conversation_id, usage)
-
   def record_run_usage(conversation_id, run_id, usage),
     do: Usage.record_run_usage(conversation_id, run_id, usage)
-
-  def rebuild_token_usage_from_events(conversation_id, events),
-    do: Usage.rebuild_token_usage_from_events(conversation_id, events)
 
   def record_delegated_usage(conversation_id, child_run_id, usage),
     do: Usage.record_delegated_usage(conversation_id, child_run_id, usage)
@@ -764,16 +694,6 @@ defmodule Handbean.ConversationStore do
   end
 
   defp normalize_channel_label(_value), do: nil
-
-  defp existing_channel_binding(id, normalized) do
-    with {:ok, row} <- fetch_row(id),
-         :ok <- channel_binding_compatible?(row.channel_binding, normalized) do
-      {:ok, metadata_map(row)}
-    end
-  end
-
-  defp channel_binding_compatible?(binding, binding), do: :ok
-  defp channel_binding_compatible?(_current, _incoming), do: {:error, :conversation_already_bound}
 
   defp checkout_path_for_create("free", _workspace_id, _opts), do: {:ok, nil}
 
