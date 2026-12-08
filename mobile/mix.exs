@@ -31,8 +31,8 @@ defmodule HandbeanProbe.MixProject do
 
   defp deps do
     [
-      {:mob, "== 0.9.32"},
-      {:mob_dev, "== 0.7.31", only: :dev, runtime: false},
+      {:mob, "== 0.9.41"},
+      {:mob_dev, "== 0.7.40", only: :dev, runtime: false},
       # The native host configures its private data directory and runs root
       # migrations before starting the shared runtime explicitly.
       {:handbean, path: "..", runtime: false},
@@ -94,6 +94,15 @@ defmodule HandbeanProbe.MixProject do
   end
 
   defp prepare_ios! do
+    # Mob packages only this project's priv/. Stage the shared database schema
+    # alongside Mob's own migrations before simulator/device packaging copies it.
+    File.mkdir_p!(Path.expand("priv/repo", __DIR__))
+
+    File.cp_r!(
+      Path.expand("../priv/repo/migrations", __DIR__),
+      Path.expand("priv/repo/migrations", __DIR__)
+    )
+
     script = Path.expand("../scripts/version.sh", __DIR__)
     template = Path.expand("ios/Info.plist.template", __DIR__)
     output = Path.expand("ios/Info.plist", __DIR__)

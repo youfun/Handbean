@@ -5,15 +5,15 @@
 # run this script and compile the copies.
 set -euo pipefail
 
-if [ "$#" -ne 5 ]; then
-  echo "usage: patch_markdown_host.sh MOB_IOS_DIR OUT_HEADER OUT_IMPL OUT_NIF OUT_ROOT" >&2
+if [ "$#" -ne 6 ]; then
+  echo "usage: patch_markdown_host.sh MOB_IOS_DIR OUT_HEADER OUT_IMPL OUT_NIF OUT_ROOT OUT_DECORATION" >&2
   exit 2
 fi
 
-python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
+python3 - "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import pathlib, sys
 
-mob_ios, out_h, out_m, out_nif, out_root = map(pathlib.Path, sys.argv[1:])
+mob_ios, out_h, out_m, out_nif, out_root, out_decoration = map(pathlib.Path, sys.argv[1:])
 
 def load(name):
     path = mob_ios / name
@@ -97,6 +97,16 @@ root_old = """                let textShouldFill = node.fillWidth || node.textAl
                     .ifLet(node.maxLines > 0 ? node.maxLines : nil) { view, lines in
                         view.lineLimit(lines).truncationMode(.tail)
                     }
+                    // MOB-562: height is always what the lines need at the width
+                    // given. A Text without this counts as vertically flexible
+                    // (it can drop lines and end in "…"), and a Column placed at
+                    // exactly its ideal height offers each child an equal share
+                    // of what is left, least flexible first: a child that needs
+                    // more than its share lost lines, and the height it gave up
+                    // was left blank after the last child. Width still wraps;
+                    // horizontal fixedSize stays rejected. See
+                    // decisions/2026-11-27-ios-text-fixed-vertical-size.md.
+                    .fixedSize(horizontal: false, vertical: true)
                     .ifLet(textShouldFill ? () : nil) { view, _ in
                         view.frame(maxWidth: .infinity, alignment: node.frameTextAlignment)
                     }
@@ -124,6 +134,7 @@ root_new = """                let textShouldFill = node.fillWidth || node.textAl
                             .ifLet(node.maxLines > 0 ? node.maxLines : nil) { view, lines in
                                 view.lineLimit(lines).truncationMode(.tail)
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                             .ifLet(textShouldFill ? () : nil) { view, _ in
                                 view.frame(maxWidth: .infinity, alignment: node.frameTextAlignment)
                             }
@@ -226,8 +237,8 @@ root = ensure(
 root = split_node_view_body(root)
 # macOS CI images often ship an SDK older than iOS 26. `#available` still
 # type-checks `glassEffect`, so hide it from compilers that do not have it.
-root = ensure(
-    root,
+decoration = ensure(
+    load("MobBoxDecoration.swift"),
     "            if #available(iOS 26.0, *) {\n"
     "                // `Glass.tint` takes an Optional, so a box whose background failed\n"
     "                // to resolve still gets plain untinted clear glass.\n"
@@ -241,13 +252,14 @@ root = ensure(
     "                    .background(fill ?? Color.clear, in: shape)\n"
     "                #endif\n"
     "            } else {\n",
-    "MobRootView.swift glass",
+    "MobBoxDecoration.swift glass",
 )
 if "HandbeanMarkdownText(" not in root:
     if root.count(root_old) != 1:
         sys.exit(f"MobRootView.swift: expected 1 label anchor, found {root.count(root_old)}")
     root = root.replace(root_old, root_new, 1)
 
-for path, text in ((out_h, header), (out_m, impl), (out_nif, nif), (out_root, root)):
+for path, text in ((out_h, header), (out_m, impl), (out_nif, nif), (out_root, root),
+                   (out_decoration, decoration)):
     path.write_text(text, encoding="utf-8")
 PY

@@ -1,3 +1,6 @@
+import Foundation
+
+#if canImport(UIKit)
 import SwiftUI
 import UIKit
 
@@ -124,27 +127,9 @@ final class HandbeanMarkdownPace: ObservableObject {
     }
 }
 
-enum HandbeanMarkdown {
-    static func displaySource(_ raw: String) -> String {
-        let withoutMarkdownImages = replace(raw, pattern: #"!\[([^\]]*)\]\([^)]*\)"#, template: "$1")
-        return replace(
-            withoutMarkdownImages,
-            pattern: #"<img\b[^>]*>"#,
-            template: "",
-            options: [.caseInsensitive]
-        )
-    }
-
+extension HandbeanMarkdown {
     static func render(_ source: String, fontSize: CGFloat, color: Color) -> AttributedString {
-        let display = displaySource(source)
-        let options = AttributedString.MarkdownParsingOptions(
-            allowsExtendedAttributes: false,
-            interpretedSyntax: .full,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-        guard var parsed = try? AttributedString(markdown: display, options: options) else {
-            return AttributedString(display)
-        }
+        var parsed = parse(source)
         applyTypography(&parsed, fontSize: fontSize, color: color)
         return parsed
     }
@@ -195,6 +180,82 @@ enum HandbeanMarkdown {
             }
         }
         return false
+    }
+}
+#endif
+
+enum HandbeanMarkdown {
+    static func displaySource(_ raw: String) -> String {
+        let withoutMarkdownImages = replace(raw, pattern: #"!\[([^\]]*)\]\([^)]*\)"#, template: "$1")
+        return replace(
+            withoutMarkdownImages,
+            pattern: #"<img\b[^>]*>"#,
+            template: "",
+            options: [.caseInsensitive]
+        )
+    }
+
+    static func parse(_ source: String) -> AttributedString {
+        let display = displaySource(source)
+        let options = AttributedString.MarkdownParsingOptions(
+            allowsExtendedAttributes: false,
+            interpretedSyntax: .full,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        guard let parsed = try? AttributedString(markdown: display, options: options) else {
+            return AttributedString(display)
+        }
+
+        // Foundation encodes block boundaries in presentationIntent, not in
+        // characters. SwiftUI Text ignores those boundaries and list markers.
+        // Restore them without reparsing inline content or changing its links.
+        var result = AttributedString()
+        var previousBlock: Int?
+        var previousItem: Int?
+        var previousList: Int?
+        for run in parsed.runs {
+            if let intent = run.presentationIntent,
+               let block = intent.components.first,
+               block.identity != previousBlock {
+                let lists = intent.components.filter {
+                    switch $0.kind {
+                    case .orderedList, .unorderedList: true
+                    default: false
+                    }
+                }
+                let item = intent.components.first {
+                    if case .listItem = $0.kind { true } else { false }
+                }
+                if !result.characters.isEmpty {
+                    let nextItem = item != nil && item?.identity != previousItem
+                    let sameList = lists.first?.identity == previousList
+                    let separator = nextItem && sameList ? "\n" : "\n\n"
+                    result += AttributedString(result.characters.last == "\n" ? "\n" : separator)
+                }
+                var prefix = ""
+                if let item, case let .listItem(ordinal) = item.kind {
+                    prefix = String(repeating: "  ", count: max(0, lists.count - 1))
+                    if item.identity != previousItem {
+                        if case .orderedList = lists.first?.kind {
+                            prefix += "\(ordinal). "
+                        } else {
+                            prefix += "• "
+                        }
+                    } else {
+                        prefix += "  "
+                    }
+                }
+                if intent.components.contains(where: { $0.kind == .blockQuote }) {
+                    prefix = "│ " + prefix
+                }
+                result += AttributedString(prefix)
+                previousBlock = block.identity
+                previousItem = item?.identity
+                previousList = lists.first?.identity
+            }
+            result += AttributedString(parsed[run.range])
+        }
+        return result
     }
 
     private static func replace(

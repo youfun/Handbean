@@ -140,17 +140,25 @@ pub fn build(b: *std.Build) void {
     swift_run.addArg("-I");
     swift_run.addArg(b.fmt("{s}/ios", .{mob_dir}));
     swift_run.addArgs(&.{ "-parse-as-library", "-wmo" });
-    // Explicit list: zig 0.17-dev.2131 dropped std.fs.cwd / Build.graph.io globbing.
-    // MobRootView is the patched copy; the other renderers stay stock.
+    // Compile patched renderers and discover the remaining upstream sources.
     swift_run.addFileArg(markdown_overlay.root);
-    inline for (.{
-        "MobViewModel.swift",
-        "MobGpuView.swift",
-        "MobAnchored.swift",
-        "MobInputEvents.swift",
-        "MobZoomableImage.swift",
-    }) |name| {
-        swift_run.addFileArg(.{ .cwd_relative = b.fmt("{s}/ios/{s}", .{ mob_dir, name }) });
+    swift_run.addFileArg(markdown_overlay.decoration);
+    {
+        b.dependOnDirectoryContents(.{ .cwd_relative = b.fmt("{s}/ios", .{mob_dir}) });
+        const glob_io = b.graph.io;
+        var mob_ios = std.Io.Dir.openDirAbsolute(glob_io, b.fmt("{s}/ios", .{mob_dir}), .{ .iterate = true }) catch @panic("mob ios dir not found");
+        defer mob_ios.close(glob_io);
+        var entries = mob_ios.iterate();
+        while (entries.next(glob_io) catch @panic("mob ios dir iterate failed")) |entry| {
+            if (entry.kind != .file) continue;
+            const source: std.Build.LazyPath = .{ .cwd_relative = b.fmt("{s}/ios/{s}", .{ mob_dir, entry.name }) };
+            if (std.mem.endsWith(u8, entry.name, ".swift")) {
+                if (std.mem.eql(u8, entry.name, "MobRootView.swift") or std.mem.eql(u8, entry.name, "MobBoxDecoration.swift")) continue;
+                swift_run.addFileArg(source);
+            } else if (std.mem.endsWith(u8, entry.name, ".h")) {
+                swift_run.addFileInput(source);
+            }
+        }
     }
     swift_run.addFileArg(.{ .cwd_relative = b.fmt("{s}/HandbeanMarkdown.swift", .{project_ios_dir}) });
     if (project_swift_sources.len > 0) {
@@ -547,6 +555,7 @@ const MarkdownOverlay = struct {
     impl: std.Build.LazyPath,
     nif: std.Build.LazyPath,
     root: std.Build.LazyPath,
+    decoration: std.Build.LazyPath,
 };
 
 fn addGuestBridge(b: *std.Build, mob_dir: []const u8, header: std.Build.LazyPath) std.Build.LazyPath {
@@ -568,7 +577,7 @@ fn addMarkdownOverlay(b: *std.Build, mob_dir: []const u8, project_ios_dir: []con
     const run = b.addSystemCommand(&.{"bash"});
     run.addFileArg(.{ .cwd_relative = b.fmt("{s}/patch_markdown_host.sh", .{project_ios_dir}) });
     run.addArg(b.fmt("{s}/ios", .{mob_dir}));
-    inline for (.{ "MobNode.h", "MobNode.m", "mob_nif.m", "MobRootView.swift" }) |name| {
+    inline for (.{ "MobNode.h", "MobNode.m", "mob_nif.m", "MobRootView.swift", "MobBoxDecoration.swift" }) |name| {
         run.addFileInput(.{ .cwd_relative = b.fmt("{s}/ios/{s}", .{ mob_dir, name }) });
     }
     return .{
@@ -576,6 +585,7 @@ fn addMarkdownOverlay(b: *std.Build, mob_dir: []const u8, project_ios_dir: []con
         .impl = run.addOutputFileArg("MobNode.m"),
         .nif = run.addOutputFileArg("mob_nif.m"),
         .root = run.addOutputFileArg("MobRootView.swift"),
+        .decoration = run.addOutputFileArg("MobBoxDecoration.swift"),
     };
 }
 
@@ -624,6 +634,8 @@ fn addObjcObject(b: *std.Build, opts: ObjcObjectOptions) std.Build.LazyPath {
     }
 
     for (opts.extra_flags) |flag| run.addArg(flag);
+    run.addArgs(&.{ "-MD", "-MF" });
+    _ = run.addDepFileOutputArg2(b.fmt("{s}.d", .{opts.name}), .{});
     run.addArg("-c");
     if (opts.source_file) |source| {
         run.addFileArg(source);

@@ -45,6 +45,10 @@ priv/generated/mob_plugins.exs
 priv/generated/.mob_plugin_artifacts/
 _build/mob_release/
 
+# Shared schema staged by handbean.prepare_ios; keep only Mob's local migration.
+priv/repo/migrations/*
+!priv/repo/migrations/20260507000001_create_mob_screen_states.exs
+
 # Packed APKs (local and CI)
 /artifacts/
 

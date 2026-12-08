@@ -130,12 +130,13 @@ defmodule HandbeanProbe.IosMarkdownRelease do
         "$BUILD_DIR/MobNode.h" \
         "$BUILD_DIR/MobNode.m" \
         "$BUILD_DIR/mob_nif.m" \
-        "$BUILD_DIR/MobRootView.swift"
+        "$BUILD_DIR/MobRootView.swift" \
+        "$BUILD_DIR/MobBoxDecoration.swift"
     IFLAGS="-I$BUILD_DIR $IFLAGS"
-    SWIFT_SOURCES=("$BUILD_DIR/MobRootView.swift")
+    SWIFT_SOURCES=("$BUILD_DIR/MobRootView.swift" "$BUILD_DIR/MobBoxDecoration.swift")
     for src in "$MOB_DIR"/ios/*.swift; do
         case "$(basename "$src")" in
-            MobRootView.swift) ;;
+            MobRootView.swift|MobBoxDecoration.swift) ;;
             *) SWIFT_SOURCES+=("$src") ;;
         esac
     done

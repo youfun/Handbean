@@ -52,6 +52,7 @@ defmodule HandbeanProbe.HomeScreen.Render do
         fill_width: true,
         fill_height: true,
         background: color(:surface),
+        ios: %{system_bars: :dark_content},
         history_shell: true,
         drawer_open: page_name == :history,
         back_target: if(page_name == :history, do: inspect({:page, :chat}))

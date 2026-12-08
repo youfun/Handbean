@@ -165,6 +165,12 @@ defmodule Handbean.ReleaseVersionTest do
       mobile = Path.join(root, "mobile")
       File.mkdir_p!(Path.join(mobile, "ios"))
       File.cp!(Path.join(@root, "mobile/mix.exs"), Path.join(mobile, "mix.exs"))
+      File.mkdir_p!(Path.join(root, "priv/repo"))
+
+      File.cp_r!(
+        Path.join(@root, "priv/repo/migrations"),
+        Path.join(root, "priv/repo/migrations")
+      )
 
       File.cp!(
         Path.join(@root, "mobile/ios/Info.plist.template"),
@@ -184,6 +190,11 @@ defmodule Handbean.ReleaseVersionTest do
                )
 
       assert {_, 0} = run(root, ["verify-plist", Path.join(mobile, "ios/Info.plist")])
+
+      for name <- File.ls!(Path.join(root, "priv/repo/migrations")) do
+        assert File.read!(Path.join(mobile, "priv/repo/migrations/#{name}")) ==
+                 File.read!(Path.join(root, "priv/repo/migrations/#{name}"))
+      end
     end
 
     test "stamps and verifies generated plist without changing template", %{root: root} do

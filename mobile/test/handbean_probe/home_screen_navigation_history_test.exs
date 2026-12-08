@@ -5,6 +5,13 @@ defmodule HandbeanProbe.HomeScreenNavigationHistoryTest do
   alias HandbeanProbe.HomeScreenCase.{ProviderFixture, UnavailableHistory}
   alias HandbeanProbe.NativeChat
 
+  test "chat and history request readable status icons on the light surface", %{view: view} do
+    assert tree(view).props.ios.system_bars == :dark_content
+    view = info(view, {:tap, {:page, :history}})
+    assert assigns(view).page == :history
+    assert tree(view).props.ios.system_bars == :dark_content
+  end
+
   test "handoff navigation opens a child conversation and returns to its parent", %{view: view} do
     {:ok, parent} = Handbean.ConversationStore.create("default", title: "Parent")
     {:ok, child} = Handbean.ConversationStore.create("default", title: "Researcher")

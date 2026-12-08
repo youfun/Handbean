@@ -64,6 +64,42 @@ defmodule Mix.Tasks.Mob.PackApkTest do
     assert File.exists?(Path.join(root_priv, "static/assets/js/app.js"))
   end
 
+  if :os.type() == {:unix, :darwin} do
+    test "iOS preparation packages the shared schema alongside Mob migrations" do
+      root = Path.join(System.tmp_dir!(), "ios_priv_#{System.unique_integer([:positive])}")
+      mobile = Path.join(root, "mobile")
+      File.mkdir_p!(Path.join(mobile, "ios"))
+      File.mkdir_p!(Path.join(root, "scripts"))
+      on_exit(fn -> File.rm_rf(root) end)
+
+      for path <- ["mix.exs", "ios/Info.plist.template"] do
+        File.cp!(path, Path.join(mobile, path))
+      end
+
+      File.cp!("../version.properties", Path.join(root, "version.properties"))
+      File.cp!("../scripts/version.sh", Path.join(root, "scripts/version.sh"))
+
+      for {base, name} <- [{root, "shared"}, {mobile, "mob"}] do
+        migrations = Path.join(base, "priv/repo/migrations")
+        File.mkdir_p!(migrations)
+        File.write!(Path.join(migrations, "#{name}.exs"), name)
+      end
+
+      code = """
+      Mix.start()
+      Code.compile_file("mix.exs")
+      for prepare <- HandbeanProbe.MixProject.project()[:aliases][:"handbean.prepare_ios"] do
+        prepare.([])
+      end
+      """
+
+      assert {_, 0} = System.cmd("elixir", ["-e", code], cd: mobile, stderr_to_stdout: true)
+      assert File.read!(Path.join(mobile, "priv/repo/migrations/shared.exs")) == "shared"
+      assert File.read!(Path.join(mobile, "priv/repo/migrations/mob.exs")) == "mob"
+      assert File.exists?(Path.join(mobile, "ios/Info.plist"))
+    end
+  end
+
   test "default assemble args do not select the foundation test app" do
     assert Mix.Tasks.Mob.PackApk.gradle_assemble_args("x86_64") ==
              ["assembleDebug", "--no-daemon", "-PmobAbi=x86_64"]

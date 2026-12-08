@@ -25,6 +25,13 @@ mix deps.get
 mix test
 ```
 
+After updating Mob, rebuild the native host on both platforms before deploying
+BEAMs. Mob 0.9.40 changed the NIF interface; a BEAM-only update from an older
+native build cannot load `mob_nif` and crashes screens at startup. Use
+`mix ios.native --device <udid>` for iOS or rebuild the Android APK below.
+The iOS builds discover upstream Swift sources and track header dependencies;
+the Markdown overlay compiles project-owned copies without modifying Hex deps.
+
 ## Android
 
 Independent package: `com.example.handbean_probe.nativechat` (launcher: **Handbean**).
@@ -82,7 +89,9 @@ mix ios.native --device <udid>         # a specific simulator or device
 ```
 
 `mix ios` is BEAM-only (`mob.deploy --ios`). Prefer `mix ios.native` for a
-full host rebuild.
+full host rebuild. The iOS deploy/release aliases stage the shared runtime's
+database migrations alongside Mob's migrations before packaging; a clean install
+needs both to initialize the database.
 
 iOS app icons are checked in under `ios/Assets.xcassets/AppIcon.appiconset`.
 They reuse the Android vector mark and launcher colors, with opaque PNGs for
