@@ -52,6 +52,95 @@ defmodule Handbean.Agent.Tool.ResultContract do
   @max_diff_line 400
   @max_details_bytes 8_000
   @max_content_bytes 16_000
+  @max_batch_content_bytes 36_000
+
+  @doc "Bound a multi-result LLM projection, retaining UI bodies and spill references."
+  @spec bound_batch_blocks([map()], keyword()) :: {[map()], [map()]}
+  def bound_batch_blocks(blocks, opts \\ []) do
+    budget =
+      max(
+        0,
+        Keyword.get(opts, :max_bytes, @max_batch_content_bytes) -
+          Keyword.get(opts, :reserved_bytes, 0)
+      )
+
+    sizes = Enum.map(blocks, &byte_size(&1.content))
+
+    if length(blocks) > 1 and Enum.sum(sizes) > budget do
+      quotas = batch_quotas(Enum.with_index(sizes), budget, %{})
+
+      blocks
+      |> Enum.with_index()
+      |> Enum.map(fn {block, index} -> bound_batch_block(block, quotas[index], opts) end)
+      |> Enum.unzip()
+    else
+      {blocks, blocks}
+    end
+  end
+
+  # Lock short results, then redistribute the remaining bytes. When the
+  # budget cannot provide 1500 bytes per item, the fair share is the floor.
+  defp batch_quotas([], _budget, quotas), do: quotas
+
+  defp batch_quotas(items, budget, quotas) do
+    share = min(@max_content_bytes, div(budget, length(items)))
+    {short, large} = Enum.split_with(items, fn {size, _} -> size <= share end)
+
+    if short == [] do
+      Map.merge(quotas, Map.new(large, fn {_size, index} -> {index, share} end))
+    else
+      remaining = budget - Enum.sum(Enum.map(short, &elem(&1, 0)))
+      locked = Map.new(short, fn {size, index} -> {index, size} end)
+      batch_quotas(large, remaining, Map.merge(quotas, locked))
+    end
+  end
+
+  defp bound_batch_block(block, quota, _opts) when byte_size(block.content) <= quota,
+    do: {block, block}
+
+  defp bound_batch_block(block, quota, opts) do
+    details = block[:details] || %{}
+
+    artifact =
+      cond do
+        is_binary(details[:artifact_ref]) -> {:ok, details.artifact_ref}
+        details[:artifact_unavailable] -> {:error, :unavailable}
+        true -> Keyword.get(opts, :persist_fn, fn _ -> {:error, :unavailable} end).(block.content)
+      end
+
+    updated =
+      case artifact do
+        {:ok, ref} -> Map.put(details, :artifact_ref, ref)
+        {:error, _} -> Map.put(details, :artifact_unavailable, true)
+      end
+
+    total = byte_size(block.content)
+    notice = batch_notice(artifact, quota, total)
+    preview = utf8_prefix(block.content, max(0, quota - byte_size(notice)))
+    notice = batch_notice(artifact, byte_size(preview), total)
+    content = utf8_prefix(preview <> notice, quota)
+
+    {%{block | content: content}, Map.put(block, :details, updated)}
+  end
+
+  defp batch_notice({:ok, ref}, kept, total) do
+    "\n[Batch output truncated to fit turn budget (#{kept} of #{total} bytes). " <>
+      "Full result saved at #{ref}; read with the read tool using offset and limit.]"
+  end
+
+  defp batch_notice({:error, _}, kept, total) do
+    "\n[Batch output truncated to fit turn budget (#{kept} of #{total} bytes); " <>
+      "artifact unavailable. Narrow the query or read a smaller range.]"
+  end
+
+  defp utf8_prefix(text, max_bytes) do
+    prefix = binary_part(text, 0, min(byte_size(text), max_bytes))
+
+    case :unicode.characters_to_binary(prefix) do
+      valid when is_binary(valid) -> valid
+      {_reason, valid, _rest} -> valid
+    end
+  end
 
   @spec project(Result.t(), keyword()) :: Result.t()
   def project(%Result{} = result, opts \\ []) do

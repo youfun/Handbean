@@ -39,6 +39,7 @@ defmodule Handbean.Agent.Provider.OpenAI do
 
   alias Handbean.Agent.Message
   alias Handbean.Agent.Provider.OpenAI.Response
+  alias Handbean.Agent.Provider.RequestIdentity
   alias Handbean.Agent.Provider.SSE
 
   require Logger
@@ -178,6 +179,7 @@ defmodule Handbean.Agent.Provider.OpenAI do
         "input" => input_items
       }
       |> maybe_put_previous_response_id(config)
+      |> maybe_put_optional_request_field("prompt_cache_key", prompt_cache_key(config))
       |> maybe_put_optional_request_field("store", Map.get(config, :store))
       |> maybe_put_optional_request_field("include", Map.get(config, :include))
       |> maybe_put_optional_request_field("tool_choice", Map.get(config, :tool_choice))
@@ -773,11 +775,37 @@ defmodule Handbean.Agent.Provider.OpenAI do
     Map.put_new(config, :api_url, config[:base_url] || @default_api_url)
   end
 
+  defp prompt_cache_key(%{prompt_cache_key: false}), do: nil
+
+  defp prompt_cache_key(config) do
+    nonempty_id(config[:prompt_cache_key]) || request_session_id(config)
+  end
+
+  defp request_session_id(config) do
+    nonempty_id(config[:session_id]) || nonempty_id(config[:conversation_id])
+  end
+
+  defp nonempty_id(id) when is_binary(id) and id != "", do: id
+  defp nonempty_id(_), do: nil
+
   defp request_headers(config) do
-    [
+    session_headers =
+      case request_session_id(config) do
+        nil -> []
+        id -> [{"x-session-id", id}, {"session-id", id}]
+      end
+
+    extra_headers = Map.get(config, :extra_headers, [])
+    extra_names = MapSet.new(extra_headers, fn {name, _} -> String.downcase(name) end)
+
+    defaults = [
       {"authorization", "Bearer #{config.api_key}"},
-      {"content-type", "application/json"}
-    ] ++ Map.get(config, :extra_headers, [])
+      {"content-type", "application/json"},
+      {"user-agent", config[:user_agent] || RequestIdentity.user_agent()}
+    ]
+
+    Enum.reject(defaults ++ session_headers, fn {name, _} -> MapSet.member?(extra_names, name) end) ++
+      extra_headers
   end
 
   defp build_req_opts(base, config) do

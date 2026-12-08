@@ -33,13 +33,13 @@ defmodule Handbean.Tool.Memory.Scope do
       type: "object",
       additionalProperties: false,
       properties: %{
-        conversation_id: %{type: "string", description: "Source conversation ID"},
-        entry_id: %{type: "string", description: "First source entry ID"},
-        sequence: %{type: "integer", description: "First source entry sequence"},
-        revision: %{type: "integer", description: "First source entry revision"},
-        end_entry_id: %{type: "string", description: "Optional last source entry ID"},
-        end_sequence: %{type: "integer", description: "Optional last source entry sequence"},
-        end_revision: %{type: "integer", description: "Optional last source entry revision"}
+        conversation_id: %{type: "string", description: "Source conversation"},
+        entry_id: %{type: "string", description: "First entry"},
+        sequence: %{type: "integer", description: "First entry sequence"},
+        revision: %{type: "integer", description: "First entry revision"},
+        end_entry_id: %{type: "string", description: "Last entry"},
+        end_sequence: %{type: "integer", description: "Last entry sequence"},
+        end_revision: %{type: "integer", description: "Last entry revision"}
       },
       required: ["conversation_id", "entry_id", "sequence", "revision"]
     }

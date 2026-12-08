@@ -154,6 +154,24 @@ defmodule Handbean.Agent.Provider.OpenAICompatibleTest do
   defp user_msg, do: Message.user("Hello")
   defp tool_defs, do: []
 
+  test "tool choice honors none and defaults to auto without dropping tools" do
+    for {overrides, expected_choice} <- [
+          {%{}, "auto"},
+          {%{tool_choice: nil}, "auto"},
+          {%{tool_choice: "none"}, "none"}
+        ] do
+      Process.put(:openai_mock_responses, [mock_response(200, success_body())])
+      tools = [%{name: "read", description: "Read", input_schema: %{}}]
+
+      assert {:ok, _} =
+               OpenAICompat.complete([user_msg()], tools, Map.merge(base_config(), overrides))
+
+      body = Process.get(:openai_last_body)
+      assert body.tool_choice == expected_choice
+      assert [%{type: "function", function: %{name: "read"}}] = body.tools
+    end
+  end
+
   # ── Helper: capture expected logs without losing the return value ──
   defp with_captured_log(fun) do
     capture_log(fn -> Process.put(:captured_result, fun.()) end)

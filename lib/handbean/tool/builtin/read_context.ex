@@ -14,9 +14,8 @@ defmodule Handbean.Tool.Builtin.ReadContext do
 
   @impl true
   def description do
-    "Read the context that later requests in this run will send. " <>
-      "Each message starts with a [[ctx:N role]] line. The first message is the original task and is frozen. " <>
-      "Copy old_text from the body under a fence, not from the fence line, then call edit_context."
+    "Read this run's model-facing context before edit_context. " <>
+      "[[ctx:N role]] labels are not editable text; the first message (original task) is frozen."
   end
 
   @impl true
@@ -35,6 +34,8 @@ defmodule Handbean.Tool.Builtin.ReadContext do
   def max_result_chars, do: 200_000
 
   @impl true
+  def execute(_input, %{context_editing: false}), do: {:error, "Context editing is disabled."}
+
   def execute(_input, context) when is_map(context) do
     {:ok, ModelContext.render(context[:model_messages] || [])}
   end

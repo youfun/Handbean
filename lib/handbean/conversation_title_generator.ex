@@ -19,7 +19,7 @@ defmodule Handbean.ConversationTitleGenerator do
 
   require Logger
 
-  alias Handbean.Agent.{Message, ProviderGateway}
+  alias Handbean.Agent.{Message, ProviderGateway, Reasoning}
 
   @system_prompt """
   Generate a extremely concise title for the given AI coding conversation.
@@ -177,11 +177,18 @@ defmodule Handbean.ConversationTitleGenerator do
   end
 
   @doc false
-  @spec title_provider_config(map()) :: map()
-  def title_provider_config(provider_config) when is_map(provider_config) do
-    # Title calls must not inherit the chat turn's reasoning budget, session,
-    # or multi-minute receive timeout. A thinking model otherwise spends the
-    # whole agent run (or its own long timeout) before the sidebar can update.
+  @spec title_provider_config(map(), String.t() | nil) :: map()
+  def title_provider_config(provider_config, conversation_id \\ nil)
+      when is_map(provider_config) do
+    session_id =
+      conversation_id || provider_config[:conversation_id] || provider_config[:session_id]
+
+    model_meta = Map.get(provider_config, :model_meta, %{})
+    supported = Reasoning.supported_levels(model_meta)
+    level = Enum.find(["none", "minimal", "low"], &(&1 in supported)) || "off"
+
+    # Keep request identity, but never inherit chat continuation, tools, or
+    # reasoning budgets. Models without a disabled level get a small budget.
     provider_config
     |> Map.drop([
       :reasoning,
@@ -191,17 +198,32 @@ defmodule Handbean.ConversationTitleGenerator do
       :extended_thinking,
       :conversation_id,
       :provider_state,
-      :include
+      :previous_response_id,
+      :include,
+      :built_in_tools,
+      :web_search,
+      :x_search,
+      :tool_choice,
+      :parallel_tool_calls
     ])
-    |> Map.put(:max_tokens, 64)
+    |> Reasoning.apply_provider_options(model_meta, level)
+    |> Map.put(:include, [])
+    |> Map.put(:max_tokens, if(level in ["minimal", "low"], do: 256, else: 64))
     |> Map.put(:temperature, 0.3)
     |> Map.put(:stream, false)
+    |> Map.put(:session_id, session_id)
+    |> Map.put(:use_previous_response_id, false)
+    |> Map.put(:prompt_cache_key, false)
     |> Map.put(:max_retries, 0)
     |> Map.put(:retry_count, 0)
+    |> Map.put(:transport_attempts, 1)
     |> Map.put(:receive_timeout, @title_timeout_ms)
-    |> Map.update(:req_options, [receive_timeout: @title_timeout_ms], fn
-      opts when is_list(opts) -> Keyword.put(opts, :receive_timeout, @title_timeout_ms)
-      _ -> [receive_timeout: @title_timeout_ms]
+    |> Map.update(:req_options, [receive_timeout: @title_timeout_ms, retry: false], fn
+      opts when is_list(opts) ->
+        Keyword.merge(opts, receive_timeout: @title_timeout_ms, retry: false)
+
+      _ ->
+        [receive_timeout: @title_timeout_ms, retry: false]
     end)
   end
 
@@ -214,7 +236,7 @@ defmodule Handbean.ConversationTitleGenerator do
     else
       config =
         provider_config
-        |> title_provider_config()
+        |> title_provider_config(conversation_id)
         |> Map.put(:api_key, api_key)
 
       Logger.debug(
@@ -223,7 +245,12 @@ defmodule Handbean.ConversationTitleGenerator do
 
       Task.Supervisor.start_child(Handbean.AgentRunTaskSupervisor, fn ->
         run_exclusive(conversation_id, fn ->
-          do_generate(conversation_id, first_user_message, config)
+          # A task may acquire the name just after an earlier title task
+          # finished. Re-read persistence so completion cannot trigger it twice.
+          with {:ok, meta} <- Handbean.ConversationStore.get_meta(conversation_id),
+               true <- generatable_title?(meta["title"], meta["title_source"]) do
+            do_generate(conversation_id, first_user_message, config)
+          end
         end)
       end)
     end
@@ -297,19 +324,18 @@ defmodule Handbean.ConversationTitleGenerator do
         end
 
       {:error, reason} ->
-        Logger.warning(fn ->
-          "[TitleGenerator] Failed to generate title: #{inspect(reason)}, falling back to message truncation"
-        end)
-
+        log_fallback(conversation_id, reason)
         apply_fallback_title(conversation_id, first_user_message)
 
       other ->
-        Logger.warning(fn ->
-          "[TitleGenerator] Unexpected response: #{inspect(other)}, falling back to message truncation"
-        end)
-
+        log_fallback(conversation_id, other)
         apply_fallback_title(conversation_id, first_user_message)
     end
+  end
+
+  defp log_fallback(conversation_id, reason) do
+    Logger.info("[TitleGenerator] Using message summary conv_id=#{conversation_id}")
+    Logger.debug(fn -> "[TitleGenerator] Title request failed: #{inspect(reason)}" end)
   end
 
   defp update_title_from_text(conversation_id, title_text, first_user_message) do
@@ -397,11 +423,6 @@ defmodule Handbean.ConversationTitleGenerator do
     after
       timeout ->
         Process.exit(pid, :kill)
-
-        Logger.warning(fn ->
-          "[TitleGenerator] Title request exceeded #{timeout}ms, using message summary"
-        end)
-
         {:error, :timeout}
     end
   end

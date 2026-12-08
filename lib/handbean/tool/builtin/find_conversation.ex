@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.FindConversation do
     module: Handbean.Conversations,
     action: :find,
     description:
-      "Search durable conversations in the current workspace by a required title substring, excluding internal tasks. Returns persistent summaries only. Use list_conversations when browsing without a known keyword. Cursors expire on snapshot changes; restart the search.",
+      "Find durable conversations here by title substring; excludes internal tasks, returns persistent summaries. Without a keyword use list_conversations. Restart on snapshot change (cursor expires).",
     schema: %{
       type: "object",
       additionalProperties: false,

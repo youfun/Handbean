@@ -196,8 +196,7 @@ defmodule Handbean.ConversationCollaborationTest do
     assert target_agent_config.context.origin_conversation_id == child.conversation
     refute Map.has_key?(target_agent_config.context, :created_by_conversation_id)
 
-    assert target_agent_config.system_prompt =~
-             "active_origin_conversation_id: #{child.conversation}"
+    refute target_agent_config.system_prompt =~ "active_origin_conversation_id:"
 
     assert {:ok, target_entries} = ConversationTranscriptStore.list(c.target)
 

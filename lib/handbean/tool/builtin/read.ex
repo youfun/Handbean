@@ -20,10 +20,9 @@ defmodule Handbean.Tool.Builtin.Read do
 
   @impl true
   def description do
-    "Read file contents. Supports pagination with offset/limit and conversation artifact references. " <>
-      "Extracts PDF, DOCX, XLSX and PPTX text with source labels; offset/limit paginate extracted lines. " <>
-      "Documents: 16 MiB input, 2 MiB extracted text, no OCR or encrypted files. " <>
-      "Detects binary and image files automatically. An external path requires per-call approval unless the run is yolo."
+    "Read files/artifact references with offset/limit line pagination; detects images/binaries. " <>
+      "PDF/DOCX/XLSX/PPTX: source-labelled text, max 16 MiB input/2 MiB text, no OCR/encrypted files. " <>
+      "External paths need per-call approval unless yolo."
   end
 
   @impl true
@@ -39,9 +38,7 @@ defmodule Handbean.Tool.Builtin.Read do
       properties: %{
         file_path: %{
           type: "string",
-          description:
-            "Absolute or relative file path, or a conversation_artifact: reference returned by a tool. " <>
-              "External paths require per-call approval unless the run is yolo."
+          description: "Absolute/relative path or tool-returned conversation_artifact: reference."
         },
         offset: %{
           type: "integer",

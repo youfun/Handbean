@@ -242,8 +242,7 @@ defmodule Handbean.Agent.Tool.Executor do
 
     ui_blocks = Enum.zip_with(tool_calls, ui_blocks, &report_tool_error(&1, &2, context))
 
-    # Strip details for LLM-friendly message
-    results = Enum.map(ui_blocks, &strip_details/1)
+    {results, ui_blocks} = project_llm_blocks(ui_blocks, state)
 
     next_state = %{
       state
@@ -252,6 +251,38 @@ defmodule Handbean.Agent.Tool.Executor do
     }
 
     {:ok, Message.tool_results(results), ui_blocks, next_state}
+  end
+
+  @doc "Project one complete batch for the provider without discarding UI bodies."
+  def project_llm_blocks(ui_blocks, %State{} = state) do
+    # Context trailers are added after projection. Reserve their maximum size
+    # using the unbounded request estimate so they cannot exceed the batch cap.
+    used =
+      Handbean.Agent.Compactor.request_tokens(
+        Handbean.Agent.ModelContext.visible(state) ++ [Message.tool_results(ui_blocks)],
+        state.usage_anchor
+      )
+
+    reserved =
+      if Handbean.Agent.ModelContext.enabled?(state.config),
+        do:
+          length(ui_blocks) *
+            byte_size("\n[context: ~#{used} of #{state.config.max_tokens} tokens]"),
+        else: 0
+
+    project_llm_blocks(ui_blocks, build_context(state), reserved_bytes: reserved)
+  end
+
+  def project_llm_blocks(ui_blocks, context), do: project_llm_blocks(ui_blocks, context, [])
+
+  def project_llm_blocks(ui_blocks, context, opts) when is_map(context) do
+    {llm_blocks, updated_ui_blocks} =
+      ResultContract.bound_batch_blocks(ui_blocks,
+        reserved_bytes: Keyword.get(opts, :reserved_bytes, 0),
+        persist_fn: &Handbean.ConversationArtifacts.persist_tool_result(&1, context)
+      )
+
+    {Enum.map(llm_blocks, &strip_details/1), updated_ui_blocks}
   end
 
   @doc """
@@ -733,6 +764,8 @@ defmodule Handbean.Agent.Tool.Executor do
     registered
     |> Enum.filter(
       &((is_nil(config.allowed_tools) or &1 in config.allowed_tools) and
+          (&1 not in ["read_context", "edit_context"] or
+             Handbean.Agent.ModelContext.enabled?(config)) and
           builtin_memory_tool_allowed?(&1, config) and
           advisor_tool_allowed?(&1, config) and
           (is_nil(active) or &1 in active) and
@@ -1011,6 +1044,7 @@ defmodule Handbean.Agent.Tool.Executor do
     })
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
+    |> Map.put(:context_editing, ModelContext.enabled?(config))
     |> Map.put(:model_messages, ModelContext.visible(state))
   end
 

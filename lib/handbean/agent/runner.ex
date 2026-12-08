@@ -10,6 +10,7 @@ defmodule Handbean.Agent.Runner do
 
   use GenServer
 
+  alias Handbean.Agent.CompactionCheckpoint
   alias Handbean.Agent.ErrorReporter
   alias Handbean.Agent.Middleware.ToolGuard
   alias Handbean.Agent.Runner.{Events, InitialInput, ModelSelection, Stream}
@@ -362,6 +363,17 @@ defmodule Handbean.Agent.Runner do
     else
       {:reply, {:error, :stale_revision}, state}
     end
+  end
+
+  def handle_call({:bind_runtime_context, id, metadata}, _from, state) do
+    result =
+      Handbean.Agent.Turn.RuntimeContext.persist(state.conversation_id, id, metadata, state.opts)
+
+    {:reply, result, state}
+  end
+
+  def handle_call({:precheck_compaction, event}, _from, state) when is_map(event) do
+    {:reply, CompactionCheckpoint.precheck(state.conversation_id, event, state.opts), state}
   end
 
   def handle_call({:persist_compaction, event}, _from, state) when is_map(event) do

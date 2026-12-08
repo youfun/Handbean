@@ -11,19 +11,14 @@ defmodule Handbean.Tool.Builtin.TaskStatus do
 
   @impl true
   def description do
-    "Manage subagents started with task or advisor in this conversation. " <>
-      "list: all subagents and their status. get: one subagent's status and latest report. " <>
-      "cancel: stop a running subagent. message: send the subagent a message using its " <>
-      "child_conversation_id; a running subagent receives it as a steer, while a finished task " <>
-      "or advisor starts a follow-up run in the same conversation with its existing history, " <>
-      "model, and tool permissions, and its reply arrives later as a follow-up message. For an " <>
-      "advisor follow-up, first use message with the exact returned child_conversation_id. If " <>
-      "that advisor is unavailable to this conversation, you may call advisor to create a " <>
-      "replacement only when given the prior review and current changes as context. resume: " <>
-      "restart an interrupted child in the same conversation and worktree after reviewing its " <>
-      "prior transcript. apply / discard: take or drop a write subagent's worktree diff (apply " <>
-      "needs approval). child_conversation_id may also be a subagent_type, meaning the most " <>
-      "recent subagent of that type."
+    "Manage this conversation's task/advisor children. list: statuses; get: status/latest report; " <>
+      "cancel: stop; message: steer a running child or start a finished child's follow-up with " <>
+      "existing history/model/permissions (reply arrives later). For advisor follow-ups, first " <>
+      "message the exact returned child_conversation_id. Only if unavailable to this conversation " <>
+      "may advisor create a replacement, supplied with prior review and current changes. " <>
+      "resume: review prior transcript, then restart interrupted child in the same conversation/worktree. " <>
+      "apply/discard: take/drop write-worktree diff; apply needs approval. " <>
+      "child_conversation_id also accepts subagent_type for its most recent child."
   end
 
   @impl true

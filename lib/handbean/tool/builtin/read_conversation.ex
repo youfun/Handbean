@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.ReadConversation do
     module: Handbean.Conversations,
     action: :read,
     description:
-      "Read authorized transcript messages, with stable IDs and Unicode character offsets. Defaults to text messages only; set include_tools: true to include tool call summaries and outputs. Zero-based inclusive message range. Follow next_cursor with identical inputs to read long messages fully. Any snapshot change requires restarting.",
+      "Read authorized transcripts: stable IDs, Unicode character offsets, zero-based inclusive message range. Text only unless include_tools:true. Continue long messages with next_cursor and identical inputs; restart on snapshot change.",
     schema: %{
       type: "object",
       additionalProperties: false,
@@ -14,8 +14,7 @@ defmodule Handbean.Tool.Builtin.ReadConversation do
       properties: %{
         conversation: %{
           type: "string",
-          description:
-            "Exact conversation id. A different workspace requires per-call approval unless the run is yolo. Not a title."
+          description: "Exact id, not title. Cross-workspace needs per-call approval unless yolo."
         },
         start_message: %{type: "integer", minimum: 0},
         end_message: %{type: "integer", minimum: 0},

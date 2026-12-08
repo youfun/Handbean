@@ -13,8 +13,7 @@ defmodule Handbean.Tool.Memory.MemReflect do
 
   @impl true
   def description do
-    "Reflect on the latest compacted conversation context and create a reviewable " <>
-      "short-term memory candidate. Use only when the user explicitly asks to organize memory."
+    "Create a reviewable short-term memory candidate from compacted context only when the user explicitly asks to organize memory."
   end
 
   @impl true
@@ -24,7 +23,7 @@ defmodule Handbean.Tool.Memory.MemReflect do
       properties: %{
         checkpoint_id: %{
           type: "string",
-          description: "Optional persisted compaction checkpoint ID; defaults to the latest"
+          description: "Persisted compaction checkpoint; default latest"
         }
       },
       required: []

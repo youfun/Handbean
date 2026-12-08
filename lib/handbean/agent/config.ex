@@ -33,7 +33,9 @@ defmodule Handbean.Agent.Config do
     :max_tokens,
     :compaction,
     :on_compaction,
+    :on_compaction_precheck,
     :on_compaction_complete,
+    :on_runtime_context_bound,
     :allowed_tools,
     :runner_pid,
     :run_task_supervisor,
@@ -43,6 +45,7 @@ defmodule Handbean.Agent.Config do
     skill_paths: [],
     delegated?: false,
     builtin_memory_enabled: true,
+    context_editing: true,
     context: @default_context,
     tool_timeout: @default_tool_timeout
   ]
@@ -65,6 +68,7 @@ defmodule Handbean.Agent.Config do
           skill_paths: [String.t()],
           delegated?: boolean(),
           builtin_memory_enabled: boolean(),
+          context_editing: boolean(),
           until_tool: String.t() | nil,
           reasoning_level: String.t(),
           memory: module() | nil,
@@ -79,6 +83,8 @@ defmodule Handbean.Agent.Config do
             fallback: :truncate
           },
           on_compaction: (list(), t() -> any()) | nil,
+          on_compaction_precheck: (map(), t() -> :ok | {:error, term()}) | nil,
+          on_runtime_context_bound: (String.t(), map() -> :ok | {:error, term()}) | nil,
           on_compaction_complete: (map(), t() -> any()) | nil
         }
 
@@ -132,6 +138,7 @@ defmodule Handbean.Agent.Config do
       skill_paths: List.wrap(Keyword.get(opts, :skill_paths, [])),
       delegated?: Keyword.get(opts, :delegated?, false),
       builtin_memory_enabled: builtin_memory_enabled,
+      context_editing: Keyword.get(opts, :context_editing, true),
       system_prompt: build_system_prompt(opts, provider),
       working_directory: working_directory(opts),
       workspace_path: Keyword.get(opts, :workspace_path),
@@ -155,6 +162,8 @@ defmodule Handbean.Agent.Config do
       max_tokens: context_window(opts, provider_config),
       compaction: build_compaction(opts),
       on_compaction: Keyword.get(opts, :on_compaction),
+      on_compaction_precheck: Keyword.get(opts, :on_compaction_precheck),
+      on_runtime_context_bound: Keyword.get(opts, :on_runtime_context_bound),
       on_compaction_complete: Keyword.get(opts, :on_compaction_complete)
     }
   end
@@ -199,7 +208,7 @@ defmodule Handbean.Agent.Config do
     system_prompt =
       current.system_prompt
       |> reconfigure_advisor_prompt(current.advisor, advisor)
-      |> reconfigure_model_context(candidate.provider)
+      |> reconfigure_model_context(%{current | provider: candidate.provider})
 
     %{
       current
@@ -367,7 +376,10 @@ defmodule Handbean.Agent.Config do
     |> maybe_append_task_instructions(opts)
     |> maybe_inject_inline_previews(opts)
     |> append_prompt_section(Handbean.Tool.Deferred.prompt_section(opts))
-    |> maybe_append_model_context(provider)
+    |> maybe_append_model_context(%{
+      provider: provider,
+      context_editing: Keyword.get(opts, :context_editing, true)
+    })
     |> append_prompt_section(Handbean.Agent.HostEnvironment.describe())
   end
 
@@ -434,16 +446,12 @@ defmodule Handbean.Agent.Config do
   defp maybe_inject_conversation_context(system_prompt, opts) do
     conversation_id = Keyword.get(opts, :conversation_id)
     created_by = Keyword.get(opts, :created_by_conversation_id)
-    origin = get_in(Keyword.get(opts, :origin) || %{}, ["conversation_id"])
-    handoff_id = get_in(Keyword.get(opts, :origin) || %{}, ["handoff_id"])
 
     if is_binary(conversation_id) and Keyword.get(opts, :chat_scope) != :free do
       details =
         [
           "- conversation_id: #{conversation_id}",
-          if(is_binary(created_by), do: "- created_by_conversation_id: #{created_by}"),
-          if(is_binary(origin), do: "- active_origin_conversation_id: #{origin}"),
-          if(is_binary(handoff_id), do: "- active_handoff_id: #{handoff_id}")
+          if(is_binary(created_by), do: "- created_by_conversation_id: #{created_by}")
         ]
         |> Enum.reject(&is_nil/1)
         |> Enum.join("\n")
@@ -474,20 +482,20 @@ defmodule Handbean.Agent.Config do
     end
   end
 
-  defp maybe_append_model_context(prompt, provider) do
-    if Handbean.Agent.Provider.context_editing?(provider) do
+  defp maybe_append_model_context(prompt, config) do
+    if Handbean.Agent.ModelContext.enabled?(config) do
       append_prompt_section(prompt, Handbean.Agent.ModelContext.prompt_section())
     else
       prompt
     end
   end
 
-  defp reconfigure_model_context(prompt, provider) when is_binary(prompt) do
+  defp reconfigure_model_context(prompt, config) when is_binary(prompt) do
     prompt = String.replace(prompt, Handbean.Agent.ModelContext.prompt_section(), "")
-    maybe_append_model_context(prompt, provider)
+    maybe_append_model_context(prompt, config)
   end
 
-  defp reconfigure_model_context(prompt, _provider), do: prompt
+  defp reconfigure_model_context(prompt, _config), do: prompt
 
   defp maybe_inject_inline_previews(system_prompt, opts) do
     if Keyword.get(opts, :source) == :live_view do

@@ -74,11 +74,15 @@ defmodule Handbean.Agent.Provider.Codex do
   # A failure before the first SSE byte is not a completed response. Once any
   # event has been emitted the request is not idempotent, so it is not replayed.
   defp replay_or_fail(state, exception, body, auth, config, on_chunk, attempt) do
-    if attempt < @transport_attempts and :counters.get(state, 1) == 0 do
+    attempts = min(Map.get(config, :transport_attempts, @transport_attempts), @transport_attempts)
+
+    if attempt < attempts and :counters.get(state, 1) == 0 do
       request(body, auth, config, on_chunk, attempt + 1)
     else
+      replay = if attempt > 1, do: "Request was replayed once.", else: "Request was not replayed."
+
       {:error,
-       "Codex connection ended without a complete response (#{transport_reason(exception)}). Request was replayed once."}
+       "Codex connection ended without a complete response (#{transport_reason(exception)}). #{replay}"}
     end
   end
 
@@ -137,11 +141,17 @@ defmodule Handbean.Agent.Provider.Codex do
       "store" => false,
       "stream" => true,
       "text" => %{"verbosity" => "low"},
-      "include" => ["reasoning.encrypted_content"],
-      "prompt_cache_key" => session_id(config),
-      "tool_choice" => "auto",
+      "include" => Map.get(config, :include, ["reasoning.encrypted_content"]),
+      "tool_choice" => config[:tool_choice] || "auto",
       "parallel_tool_calls" => true
     }
+
+    body =
+      if config[:prompt_cache_key] == false do
+        body
+      else
+        Map.put(body, "prompt_cache_key", config[:prompt_cache_key] || session_id(config))
+      end
 
     body =
       case config[:reasoning] do

@@ -33,6 +33,14 @@ defmodule Handbean.MCP.Access do
       else: config
   end
 
+  @doc "Whether the effective scope configures any server; never connects or discovers."
+  def any_server?(context) when is_map(context) do
+    case context[:mcp_scope] do
+      nil -> false
+      opts -> map_size(config(opts).servers) > 0
+    end
+  end
+
   def filter(defs, context) do
     opts = context[:mcp_scope]
     servers = if opts, do: config(opts).servers, else: %{}

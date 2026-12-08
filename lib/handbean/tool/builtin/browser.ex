@@ -42,13 +42,10 @@ defmodule Handbean.Tool.Builtin.Browser do
           "in the installed system browser."
 
       _ ->
-        "Browse the web using agent-browser argv. Search with open " <>
-          "https://www.google.com/search?q=vitamin%20D3 (URL-encode the query), " <>
-          "then snapshot -i; there is no search command. Pass each argument or text payload " <>
-          "as a separate string; omit --json and the binary name. Use click @eN, " <>
-          "fill @eN text, keyboard type text, or eval for page JavaScript. For known steps use " <>
-          "{\"args\":[\"open\",\"https://example.com\"],\"then\":[[\"snapshot\",\"-i\"]]}. " <>
-          "Steps run in order and stop on failure. Inspect results before choosing dependent steps."
+        "Browse web with agent-browser argv: open https://www.google.com/search?q=URL_ENCODED_QUERY, " <>
+          "then snapshot -i; there is no search command. Each argument/text payload is one string; " <>
+          "omit binary name/--json. Commands: click @eN, fill @eN text, keyboard type text, eval JS. " <>
+          "Use then for known argv steps, ordered and stopping on failure; inspect results before dependent steps."
     end
   end
 
@@ -616,7 +613,7 @@ defmodule Handbean.Tool.Builtin.Browser do
           type: "array",
           items: %{type: "string"},
           description:
-            "agent-browser argv. Search with open and a URL-encoded HTTPS search-results URL; there is no search command. Keep each text payload in one item; omit --json and the binary name."
+            "argv: open a URL-encoded HTTPS search-results URL; there is no search command. One item per payload; omit binary/--json."
         },
         then: %{
           type: "array",

@@ -44,6 +44,9 @@ defmodule Handbean.Agent.Runner.InitialInput do
       with true <- ConversationStore.active?(conversation_id),
            :ok <-
              OperationReceipt.complete({:message, conversation_id}, opts[:request_id], receipt) do
+        {content, opts} =
+          align_inbound(content, opts, %{"id" => opts[:transcript_id] || opts[:message_id]})
+
         {:ok, content, opts}
       else
         false -> {:error, :not_found}
@@ -55,6 +58,12 @@ defmodule Handbean.Agent.Runner.InitialInput do
   defp align_inbound(content, opts, %{"id" => id}) when is_binary(id) do
     previous = opts[:transcript_id] || opts[:message_id]
 
+    content =
+      case content do
+        %Message{} = message -> %{message | id: id}
+        text when is_binary(text) -> %{Message.user(text) | id: id}
+      end
+
     cond do
       previous == id ->
         {content, opts}
@@ -63,12 +72,6 @@ defmodule Handbean.Agent.Runner.InitialInput do
         {content, Keyword.merge(opts, message_id: id, transcript_id: id)}
 
       true ->
-        content =
-          case content do
-            %Message{} = message -> %{message | id: id}
-            other -> other
-          end
-
         opts = Keyword.merge(opts, message_id: id, transcript_id: id, inbound_id: id)
         {content, opts}
     end

@@ -15,13 +15,10 @@ defmodule Handbean.Tool.Builtin.Task do
 
   @impl true
   def description do
-    "Delegate a task to a subagent with independent context (parent history is not copied). " <>
-      "Supply the task and completion criteria. By default it runs in the background: this call " <>
-      "returns a child_conversation_id immediately and the subagent's report arrives later as a " <>
-      "follow-up message; do not state conclusions that depend on it before then. Several tasks " <>
-      "may run in parallel. Use background: false only for a short read-only lookup whose answer " <>
-      "you need now (bounded by min(45s, tool timeout / 2)). Use task_status to list, inspect, " <>
-      "message, or cancel subagents. Reports are unverified; review them."
+    "Delegate independent context (no parent history); supply task/context and criteria. " <>
+      "Default background returns child_conversation_id now, follow-up report later: await/verify before dependent conclusions. " <>
+      "Parallel tasks allowed. background:false only for immediate read-only lookups, max min(45s, tool timeout/2). " <>
+      "Manage via task_status."
   end
 
   @impl true
@@ -29,25 +26,25 @@ defmodule Handbean.Tool.Builtin.Task do
     %{
       type: "object",
       properties: %{
-        task: %{type: "string", description: "What the subagent should do, with needed context."},
-        criteria: %{type: "string", description: "When the task counts as done."},
+        task: %{type: "string", description: "Work and needed context"},
+        criteria: %{type: "string", description: "Completion criteria"},
         subagent_type: %{
           type: "string",
-          description: "Profile name. Defaults to researcher."
+          description: "Profile; default researcher"
         },
         model: %{
           type: "string",
           description:
-            "Complete model id from list_models. Omit, inherit, or current to use the subagent default (settings, then parent run)."
+            "Full list_models id. Omit/inherit/current: subagent default (settings, then parent run)."
         },
         reasoning_level: %{
           type: "string",
           description:
-            "Optional supported reasoning level. When omitted, inherit the parent run if the model is unchanged; otherwise use the selected model's default."
+            "Supported level. Omit: inherit parent if model unchanged; otherwise selected model's default."
         },
         background: %{
           type: "boolean",
-          description: "Default true. false blocks for a short read-only run."
+          description: "Default true; false blocks read-only"
         }
       },
       required: ["task", "criteria"],
@@ -107,7 +104,7 @@ defmodule Handbean.Tool.Builtin.Task do
 
     listing =
       Enum.map_join(profiles, "\n", fn profile ->
-        suffix = if profile.mode == :write, do: " (writes in an isolated git worktree)", else: ""
+        suffix = if profile.mode == :write, do: " (isolated git worktree writes)", else: ""
         "- #{profile.name}: #{profile.description}#{suffix}"
       end)
 
@@ -117,7 +114,7 @@ defmodule Handbean.Tool.Builtin.Task do
           definition.description <>
             "\n\nsubagent_type values:\n" <>
             listing <>
-            "\n\nUse list_models for an explicit model id. Omit model to use the subagent default."
+            "\nModel: list_models id; omit for subagent default."
     }
   end
 

@@ -148,18 +148,26 @@ defmodule Handbean.Agent.Runner.Events do
   end
 
   defp put_compaction_callback(opts, runner) when is_pid(runner) do
-    Keyword.put(opts, :on_compaction_complete, fn event, state ->
-      event =
-        Map.merge(event, %{
-          context_edited: state.context_edited,
-          context_generation: state.context_generation,
-          context_window: state.config.max_tokens,
-          model: state.config.model,
-          run_id: state.config.run_id
-        })
-
-      GenServer.call(runner, {:persist_compaction, event}, 30_000)
+    opts
+    |> Keyword.put(:on_runtime_context_bound, fn id, metadata ->
+      GenServer.call(runner, {:bind_runtime_context, id, metadata}, 30_000)
     end)
+    |> Keyword.put(:on_compaction_precheck, fn event, state ->
+      GenServer.call(runner, {:precheck_compaction, compaction_event(event, state)}, 30_000)
+    end)
+    |> Keyword.put(:on_compaction_complete, fn event, state ->
+      GenServer.call(runner, {:persist_compaction, compaction_event(event, state)}, 30_000)
+    end)
+  end
+
+  defp compaction_event(event, state) do
+    Map.merge(event, %{
+      context_edited: state.context_edited,
+      context_generation: state.context_generation,
+      context_window: state.config.max_tokens,
+      model: state.config.model,
+      run_id: state.config.run_id
+    })
   end
 
   defp reflection_opts(opts) do

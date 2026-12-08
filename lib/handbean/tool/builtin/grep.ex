@@ -30,12 +30,9 @@ defmodule Handbean.Tool.Builtin.Grep do
 
   @impl true
   def description do
-    "Search file contents for a regex or literal pattern. " <>
-      "Omit pattern and pass glob to list matching files. " <>
-      "Use file_search for fuzzy name search. " <>
-      "path should be workspace-relative; an external path requires per-call approval unless the run is yolo. " <>
-      "Results are grouped by file with at most #{@max_hits_per_file} matching lines per file; " <>
-      "pass that file as path to see all of its matches. Pass next_cursor as cursor to continue."
+    "Search file contents; omit pattern with glob to list files. Fuzzy names: file_search. " <>
+      "Grouped results cap at #{@max_hits_per_file} matching lines/file; set path to one file for all matches. " <>
+      "Continue: next_cursor as cursor."
   end
 
   @impl true
@@ -52,17 +49,16 @@ defmodule Handbean.Tool.Builtin.Grep do
       properties: %{
         pattern: %{
           type: "string",
-          description:
-            "Content pattern (regex by default); omit only when glob is used to list files"
+          description: "Regex (default) or literal; omit only with glob to list files"
         },
         path: %{
           type: "string",
           description:
-            "Workspace-relative file or directory. External paths require per-call approval unless the run is yolo"
+            "Workspace-relative file/directory; external paths need per-call approval unless yolo"
         },
         glob: %{
           type: "string",
-          description: "Optional file filter such as *.{ex,exs}; not a search pattern"
+          description: "File filter, e.g. *.{ex,exs}; not content"
         },
         exclude: %{
           type: "array",
@@ -71,7 +67,7 @@ defmodule Handbean.Tool.Builtin.Grep do
         },
         cursor: %{
           type: "string",
-          description: "Opaque next_cursor returned by the same query; omit for a new query"
+          description: "Same query's next_cursor; omit for new query"
         },
         ignore_case: %{type: "boolean", default: false},
         literal: %{type: "boolean", default: false},

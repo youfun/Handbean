@@ -8,7 +8,7 @@ defmodule Handbean.Agent.Turn.ToolExecution do
   alias Handbean.Utils.SafeMap
 
   def append_results(%State{} = state, messages) when is_list(messages) do
-    if Handbean.Agent.Provider.context_editing?(state.config.provider) do
+    if ModelContext.enabled?(state.config) do
       State.append_messages(state, Enum.map(messages, &annotate_context_budget(&1, state)))
     else
       State.append_messages(state, messages)
@@ -58,10 +58,11 @@ defmodule Handbean.Agent.Turn.ToolExecution do
           )
       end)
 
+    {llm_blocks, blocks} = Executor.project_llm_blocks(blocks, state)
     Events.emit_denied_tool_ends(blocks, opts, state.turn)
 
     state
-    |> State.append_messages([Message.tool_results(blocks)])
+    |> State.append_messages([Message.tool_results(llm_blocks)])
     |> Map.put(:status, :halted)
   end
 
@@ -120,9 +121,9 @@ defmodule Handbean.Agent.Turn.ToolExecution do
     with {:ok, result_msg, ui_blocks, state} <-
            Executor.execute_all_with_context(executable_calls, state) do
       all_ui_blocks = order_guarded_blocks(tool_calls, ui_blocks ++ denied_blocks)
+      {llm_blocks, all_ui_blocks} = Executor.project_llm_blocks(all_ui_blocks, state)
 
-      {:ok, %{result_msg | content: Enum.map(all_ui_blocks, &Executor.strip_details/1)},
-       all_ui_blocks, state}
+      {:ok, %{result_msg | content: llm_blocks}, all_ui_blocks, state}
     end
   end
 

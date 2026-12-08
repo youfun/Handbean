@@ -15,10 +15,8 @@ defmodule Handbean.Tool.Builtin.EditContext do
 
   @impl true
   def description do
-    "Replace one exact old_text span in the editable tail of this run's context. " <>
-      "Use it to drop a finished log and keep the plan, paths, and facts. " <>
-      "old_text must match once. An empty new_text deletes the span. " <>
-      "The original task, system prompt, tool schemas, and the transcript stay unchanged."
+    "Replace one exact span read with read_context; empty new_text deletes it. " <>
+      "The first message (original task), system prompt, tool schemas, and transcript stay unchanged."
   end
 
   @impl true
@@ -29,12 +27,12 @@ defmodule Handbean.Tool.Builtin.EditContext do
         old_text: %{
           type: "string",
           description:
-            "Exact text copied from a read_context body, under the [[ctx:N]] line and not including that line. It must match once."
+            "Exact read_context body text, excluding the [[ctx:N]] label. Must match once."
         },
         new_text: %{
           type: "string",
           description:
-            "Replacement, at most 8000 bytes. Keep the plan, paths, and facts. Empty deletes the span."
+            "Replacement, at most 8000 bytes; empty deletes. Keep the plan, paths, and facts."
         }
       },
       required: ["old_text", "new_text"]
@@ -48,6 +46,8 @@ defmodule Handbean.Tool.Builtin.EditContext do
   def max_result_chars, do: 2_000
 
   @impl true
+  def execute(_input, %{context_editing: false}), do: {:error, "Context editing is disabled."}
+
   def execute(input, context) when is_map(input) do
     old = SafeMap.get_any(input, "old_text", :old_text)
     new = SafeMap.get_any(input, "new_text", :new_text)

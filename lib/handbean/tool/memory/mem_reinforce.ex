@@ -15,8 +15,7 @@ defmodule Handbean.Tool.Memory.MemReinforce do
 
   @impl true
   def description do
-    "Reinforce a memory, promoting it from short-term to long-term. " <>
-      "Use when you encounter information worth remembering permanently."
+    "Promote short-term memory to long-term when worth retaining permanently."
   end
 
   @impl true
@@ -24,15 +23,15 @@ defmodule Handbean.Tool.Memory.MemReinforce do
     %{
       type: "object",
       properties: %{
-        id: %{type: "integer", description: "ID of the engram to reinforce"},
+        id: %{type: "integer", description: "Memory ID"},
         query: %{
           type: "string",
-          description: "Alternative: reinforce by content match (use most recent match)"
+          description: "Instead of id: most recent content match"
         },
         sources: %{
           type: "array",
           maxItems: 10,
-          description: "Persisted conversation entry anchors that confirm this memory",
+          description: "Confirming persisted entry anchors",
           items: Scope.citation_schema()
         }
       },

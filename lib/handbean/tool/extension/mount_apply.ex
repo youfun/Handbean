@@ -8,9 +8,8 @@ defmodule Handbean.Tool.Extension.MountApply do
 
   @impl true
   def description do
-    "Compile Elixir source in memory and register ext__* tools / child_spec workers. " <>
-      "Does not write disk. Use ext__mount__drop to remove. " <>
-      "To keep a plugin, write it to .handbean/extensions instead."
+    "Compile/register ext__* tools and child_spec workers in memory, not disk. " <>
+      "Remove: ext__mount__drop. Persist: write .handbean/extensions."
   end
 
   @impl true
@@ -18,10 +17,10 @@ defmodule Handbean.Tool.Extension.MountApply do
     %{
       type: "object",
       properties: %{
-        name: %{type: "string", description: "Mount id (re-apply replaces the same id)"},
+        name: %{type: "string", description: "Mount id; reapply replaces"},
         source: %{
           type: "string",
-          description: "Elixir source defining Tool and/or child_spec modules"
+          description: "Elixir Tool/child_spec module source"
         }
       },
       required: ["name", "source"]

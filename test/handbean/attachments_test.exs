@@ -419,6 +419,76 @@ defmodule Handbean.AttachmentsTest do
       run_id: "run-1"
     }
 
+    assert {:ok, entries} = Handbean.ConversationTranscriptStore.list(id)
+    without_summary = Map.delete(event, :summary)
+    assert :ok = Handbean.Agent.CompactionCheckpoint.precheck_entries(entries, without_summary)
+    assert :ok = Handbean.Agent.CompactionCheckpoint.precheck(id, without_summary)
+    assert {:ok, ^entries} = Handbean.ConversationTranscriptStore.list(id)
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(id, without_summary, [])
+
+    for invalid_event <- [
+          put_in(without_summary, [:messages_to_summarize], [%{assistant | id: nil}]),
+          put_in(without_summary, [:messages_to_summarize], [%{assistant | id: "missing"}]),
+          Map.put(without_summary, :previous_summary, assistant),
+          Map.put(without_summary, :recent, [first])
+        ] do
+      assert {:error, :invalid_provenance} =
+               Handbean.Agent.CompactionCheckpoint.precheck_entries(entries, invalid_event)
+
+      assert {:error, :invalid_provenance} =
+               Handbean.Agent.CompactionCheckpoint.precheck(id, invalid_event)
+    end
+
+    assert {:error, :missing_boundary} =
+             Handbean.Agent.CompactionCheckpoint.precheck(
+               id,
+               Map.put(without_summary, :messages_to_summarize, [])
+             )
+
+    edited = Map.put(without_summary, :context_edited, true)
+
+    assert {:error, :context_edited} =
+             Handbean.Agent.CompactionCheckpoint.precheck_entries(entries, edited)
+
+    assert {:error, :context_edited} =
+             Handbean.Agent.CompactionCheckpoint.precheck(id, edited)
+
+    pending_entries = put_in(entries, [Elixir.Access.at(0), "consumption"], "pending")
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.precheck_entries(
+               pending_entries,
+               without_summary
+             )
+
+    assert {:reply, :ok, runner_state} =
+             Handbean.Agent.Runner.handle_call(
+               {:precheck_compaction, without_summary},
+               {self(), make_ref()},
+               %Handbean.Agent.Runner{conversation_id: id, opts: []}
+             )
+
+    assert runner_state == %Handbean.Agent.Runner{conversation_id: id, opts: []}
+
+    assert {:ok, _pending} =
+             Handbean.ConversationTranscriptStore.update(id, first.id, %{
+               "consumption" => "pending"
+             })
+
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.precheck(id, without_summary)
+
+    # A successful earlier precheck never bypasses the final persistence validation.
+    assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.persist(id, event, [])
+
+    assert {:ok, _consumed} =
+             Handbean.ConversationTranscriptStore.update(id, first.id, %{
+               "consumption" => "consumed"
+             })
+
     assert {:ok, checkpoint} =
              Handbean.Agent.CompactionCheckpoint.persist(id, event, [])
 
@@ -439,6 +509,43 @@ defmodule Handbean.AttachmentsTest do
                Map.put(event, :context_edited, true),
                []
              )
+  end
+
+  test "checkpoint callbacks enrich precheck and completion with the same current metadata" do
+    opts = Handbean.Agent.Runner.Events.install([], "checkpoint-callback", self())
+
+    config =
+      Handbean.Agent.Config.from_opts(
+        opts ++
+          [
+            system_prompt: "test",
+            model: "checkpoint-model",
+            max_tokens: 32_000,
+            run_id: "run-callback"
+          ]
+      )
+
+    state = %{config: config, context_edited: true, context_generation: 7}
+    event = %{messages_to_summarize: [], context_generation: 0, model: "stale-model"}
+
+    expected =
+      Map.merge(event, %{
+        context_edited: true,
+        context_generation: 7,
+        context_window: 32_000,
+        model: "checkpoint-model",
+        run_id: "run-callback"
+      })
+
+    for {callback, request, reply} <- [
+          {config.on_compaction_precheck, :precheck_compaction, {:error, :context_edited}},
+          {config.on_compaction_complete, :persist_compaction, {:ok, %{"id" => "checkpoint"}}}
+        ] do
+      task = Task.async(fn -> callback.(event, state) end)
+      assert_receive {:"$gen_call", from, {^request, ^expected}}
+      GenServer.reply(from, reply)
+      assert Task.await(task) == reply
+    end
   end
 
   test "checkpoint maps live nil-id assistant and multi-tool batches to completed current-run records" do
@@ -971,6 +1078,23 @@ defmodule Handbean.AttachmentsTest do
                Map.put(base_event, :messages_to_summarize, [completed_call]),
                []
              )
+
+    for messages <- [
+          [Message.assistant("same text")],
+          [unfinished_stream],
+          [unfinished_call, unfinished_result],
+          [malformed_explicit],
+          [explicit_call, duplicate_results],
+          [completed_call]
+        ] do
+      assert {:error, :invalid_provenance} =
+               Handbean.Agent.CompactionCheckpoint.precheck(
+                 conversation_id,
+                 base_event
+                 |> Map.delete(:summary)
+                 |> Map.put(:messages_to_summarize, messages)
+               )
+    end
   end
 
   test "checkpoint creation run may compact an earlier run boundary and recover continuously" do
@@ -1163,6 +1287,12 @@ defmodule Handbean.AttachmentsTest do
     }
 
     assert {:error, :invalid_provenance} =
+             Handbean.Agent.CompactionCheckpoint.precheck(
+               conversation_id,
+               Map.delete(event, :summary)
+             )
+
+    assert {:error, :invalid_provenance} =
              Handbean.Agent.CompactionCheckpoint.persist(conversation_id, event, [])
 
     assert {:ok, _entry} =
@@ -1170,6 +1300,12 @@ defmodule Handbean.AttachmentsTest do
                conversation_id,
                "direct-compaction-result",
                %{"consumption" => "consumed", "consumed_run_id" => "run-direct"}
+             )
+
+    assert :ok =
+             Handbean.Agent.CompactionCheckpoint.precheck(
+               conversation_id,
+               Map.delete(event, :summary)
              )
 
     assert {:ok, _checkpoint} =

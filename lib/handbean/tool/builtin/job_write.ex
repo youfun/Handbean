@@ -7,17 +7,13 @@ defmodule Handbean.Tool.Builtin.JobWrite do
 
   @impl true
   def description do
-    "Send input to the existing stdin pipe of a Bash job, then wait for incremental output. " <>
-      "Start it once with bash(job=true); reuse its job_id and returned cursor. " <>
-      "An omitted or empty input only reads/waits, like job_status. Nonempty input is an " <>
-      "execution action subject to approval and must belong to this active run. " <>
-      "Include a newline when answering a line-based prompt. Input is literal bytes, not a " <>
-      "new shell command. This is a pipe, not a PTY: no terminal key handling or EOF control; " <>
-      "use job_cancel to stop. BEAM jobs do not accept input. " <>
-      "An input_receipt confirms acceptance by the transport, not consumption by the program. " <>
-      "If delivery is uncertain, inspect job_status and last_input; do not resend with a new " <>
-      "call ID. Waits return early for output, completion or user messages without restarting " <>
-      "the process. Finish or cancel the job before ending the run."
+    "Write Bash job stdin/read incremental output; launch once via bash(job=true), reuse job_id/cursor. " <>
+      "Empty input only reads/waits; nonempty needs execution approval and this active run's job. " <>
+      "Literal bytes, not shell commands; newline for line prompts. " <>
+      "Pipes, not PTY: no terminal keys/EOF control; stop with job_cancel. BEAM jobs reject input. " <>
+      "input_receipt means transport accepted, not program consumed. If uncertain, inspect " <>
+      "job_status/last_input; never resend with a new call ID. Wait yields on output/completion/user " <>
+      "messages without restarting. Finish/cancel before run end."
   end
 
   @impl true
@@ -25,11 +21,11 @@ defmodule Handbean.Tool.Builtin.JobWrite do
     %{
       type: "object",
       properties: %{
-        job_id: %{type: "string", description: "Existing Bash job ID from this run"},
+        job_id: %{type: "string", description: "This run's Bash job ID"},
         input: %{
           type: "string",
           default: "",
-          description: "Literal stdin input, at most 16384 UTF-8 bytes; empty means read/wait"
+          description: "Stdin: max 16384 UTF-8 bytes; omit/empty to read/wait"
         },
         cursor: %{type: "integer", minimum: 0, default: 0},
         wait_ms: %{
@@ -37,7 +33,7 @@ defmodule Handbean.Tool.Builtin.JobWrite do
           minimum: 0,
           maximum: 30_000,
           default: 1_000,
-          description: "Wait for output, capped at 30s and half the tool timeout"
+          description: "Output wait: max 30s/half tool timeout"
         }
       },
       required: ["job_id"]

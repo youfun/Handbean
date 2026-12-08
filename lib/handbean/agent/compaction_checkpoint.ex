@@ -19,8 +19,31 @@ defmodule Handbean.Agent.CompactionCheckpoint do
   @stable_fields ~w(
     id role content content_type message_type attachments raw_content images status phase
     tool_use_id tool_name tool_status input output tool_error content_blocks direct_command
-    consumption consumed_run_id agent_response_status
+    consumption consumed_run_id agent_response_status runtime_context
   )
+
+  @spec precheck(String.t(), map(), keyword()) :: :ok | {:error, term()}
+  def precheck(conversation_id, event, opts \\ [])
+      when is_binary(conversation_id) and is_map(event) and is_list(opts) do
+    with false <- event[:context_edited] == true,
+         {:ok, entries} <- ConversationTranscriptStore.list(conversation_id, opts) do
+      precheck_entries(entries, event)
+    else
+      true -> {:error, :context_edited}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @spec precheck_entries([map()], map()) :: :ok | {:error, term()}
+  def precheck_entries(entries, event) when is_list(entries) and is_map(event) do
+    with false <- event[:context_edited] == true,
+         {:ok, _provenance} <- validate_provenance(entries, event) do
+      :ok
+    else
+      true -> {:error, :context_edited}
+      {:error, _reason} = error -> error
+    end
+  end
 
   @spec persist(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def persist(conversation_id, event, opts)
@@ -130,7 +153,7 @@ defmodule Handbean.Agent.CompactionCheckpoint do
 
   defp checkpoint_projection_valid?(_checkpoint, _source), do: false
 
-  defp build_entry(entries, event) do
+  defp validate_provenance(entries, event) do
     id_index = Map.new(entries, &{&1["id"], &1})
     previous_summary = event[:previous_summary]
     messages = List.wrap(event[:messages_to_summarize])
@@ -147,7 +170,17 @@ defmodule Handbean.Agent.CompactionCheckpoint do
          {:ok, source} <- source_entries(entries, first_id, provenance.boundary_id),
          true <- references_within_source?(provenance.entry_ids, source),
          true <- no_pending_user_input?(source),
-         true <- no_unconsumed_direct_observation?(source),
+         true <- no_unconsumed_direct_observation?(source) do
+      {:ok, %{first_id: first_id, boundary_id: provenance.boundary_id, source: source}}
+    else
+      false -> {:error, :invalid_provenance}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_entry(entries, event) do
+    with {:ok, %{first_id: first_id, boundary_id: boundary_id, source: source}} <-
+           validate_provenance(entries, event),
          summary when is_binary(summary) <- event[:summary],
          summary <- String.trim(summary),
          true <- summary != "" do
@@ -164,7 +197,7 @@ defmodule Handbean.Agent.CompactionCheckpoint do
          "version" => @current_version,
          "summary" => summary,
          "first_entry_id" => first_id,
-         "covered_through_id" => provenance.boundary_id,
+         "covered_through_id" => boundary_id,
          "source_count" => length(source),
          "source_digest" => digest(source),
          "pinned_inputs" => pinned.entries,

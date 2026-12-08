@@ -14,6 +14,13 @@ defmodule Handbean.Agent.ModelContext do
   @max_new_bytes 8_000
   @view_omitted "[Earlier context view omitted after edit.]"
 
+  @doc "Whether this run permits context editing and its provider can apply it."
+  @spec enabled?(map()) :: boolean()
+  def enabled?(%{provider: provider} = config) do
+    Map.get(config, :context_editing, true) != false and
+      Handbean.Agent.Provider.context_editing?(provider)
+  end
+
   @doc """
   Tells the model it owns this run's context and when to edit it.
   """
@@ -23,16 +30,12 @@ defmodule Handbean.Agent.ModelContext do
 
     ## Context
 
-    You own the context sent on later requests in this run. The transcript is not rewritten.
-
-    Every tool result ends with a `[context: ~N of M tokens]` marker: the request size
-    estimated when that result was produced. Keep later requests below M.
-
-    After a long tool result is no longer needed verbatim, call `read_context`, then `edit_context`.
-    Copy `old_text` from the body under a `[[ctx:N]]` line. Do not include that fence line.
-    `new_text` replaces that one span. Keep the plan, paths, and facts; pass an empty `new_text` to delete the span.
-    The original task, this system prompt, and the tool schemas stay.
-    Do this while you still know what to keep, before the context grows large.
+    Manage later requests in this run before context grows large. Tool results end with
+    `[context: ~N of M tokens]`, the estimated request size when produced; stay below M.
+    When a long result is no longer needed verbatim, use `read_context`, then `edit_context`.
+    Copy `old_text` exactly from a body under `[[ctx:N]]`, excluding the label; it must match once.
+    Keep the plan, paths, and facts in `new_text` (at most 8000 bytes); empty deletes the span.
+    The first message (original task) is frozen. The system prompt, tool schemas, and transcript stay unchanged.
     """
   end
 

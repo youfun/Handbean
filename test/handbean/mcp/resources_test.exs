@@ -45,6 +45,8 @@ defmodule Handbean.MCP.ResourcesTest do
     context: context,
     opts: opts
   } do
+    assert Access.any_server?(context)
+    refute Access.any_server?(%{mcp_scope: Keyword.put(opts, :workspace_id, "b")})
     assert {:ok, %{"servers" => ["docs"]}} = Resources.list_resources(%{}, context)
 
     assert {:ok, %{"servers" => []}} =

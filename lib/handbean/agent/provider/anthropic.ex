@@ -389,6 +389,11 @@ defmodule Handbean.Agent.Provider.Anthropic do
           Map.put(body, "tools", tools)
       end
 
+    body =
+      if config[:tool_choice] == "none",
+        do: Map.put(body, "tool_choice", %{"type" => "none"}),
+        else: body
+
     case Map.get(config, :extended_thinking) do
       nil ->
         body

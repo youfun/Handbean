@@ -3,17 +3,13 @@ defmodule Handbean.Agent.Tool.Catalog do
   Builds the provider-visible tool set for an agent turn.
 
   Registry membership, session active sets, run authorization, MCP access,
-  deferred loading, and final-turn suppression are combined here so the turn
+  deferred loading, and final-turn selection are combined here so the turn
   state machine only consumes the resulting definitions.
   """
 
   alias Handbean.Agent.State
   alias Handbean.Agent.Tool.Executor
   alias Handbean.Tool.{Deferred, Registry}
-
-  @final_turn_prompt """
-  You have reached the final agent step. Do not call tools. Give the user the best complete answer you can now. Summarize completed work, verification, unresolved items, and the next concrete action when anything remains.
-  """
 
   @spec for_completion(State.t(), keyword(), map()) :: {map(), [map()]}
   def for_completion(%State{} = state, opts, provider_config)
@@ -23,7 +19,7 @@ defmodule Handbean.Agent.Tool.Catalog do
     final_turn? = is_integer(max_turns) and state.turn + 1 >= max_turns
 
     if final_turn? do
-      {require_final_answer(provider_config), []}
+      {Map.merge(provider_config, %{tool_choice: "none", final_turn?: true}), tool_defs}
     else
       {provider_config, tool_defs}
     end
@@ -41,12 +37,12 @@ defmodule Handbean.Agent.Tool.Catalog do
       |> Handbean.MCP.Access.filter(context)
       |> Enum.filter(&(&1.name in authorized_tools))
       |> omit_idle_tool_search(context, authorized_tools)
+      |> omit_idle_mcp_resources(context)
       |> Enum.map(
         &Handbean.Tool.Builtin.Task.contextualize_def(&1, state.config, authorized_tools)
       )
 
-    (eager ++ loaded_tool_defs(state, context, authorized_tools, eager))
-    |> Handbean.Agent.Provider.filter_context_tools(state.config.provider)
+    eager ++ loaded_tool_defs(state, context, authorized_tools, eager)
   end
 
   defp omit_idle_tool_search(defs, context, authorized_tools) do
@@ -55,6 +51,17 @@ defmodule Handbean.Agent.Tool.Catalog do
       Enum.reject(defs, &(&1.name == "tool_search"))
     else
       defs
+    end
+  end
+
+  defp omit_idle_mcp_resources(defs, context) do
+    if Handbean.MCP.Access.any_server?(context) do
+      defs
+    else
+      Enum.reject(
+        defs,
+        &(&1.name in ~w(list_mcp_resources list_mcp_resource_templates read_mcp_resource))
+      )
     end
   end
 
@@ -75,14 +82,4 @@ defmodule Handbean.Agent.Tool.Catalog do
 
   defp session_tool_defs(nil), do: Registry.tool_defs()
   defp session_tool_defs(session_id), do: Registry.tool_defs_for_session(session_id)
-
-  defp require_final_answer(provider_config) do
-    prompt = Map.get(provider_config, :system_prompt) || ""
-
-    Map.put(
-      provider_config,
-      :system_prompt,
-      String.trim_trailing(prompt) <> "\n\n" <> @final_turn_prompt
-    )
-  end
 end

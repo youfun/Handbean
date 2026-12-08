@@ -210,6 +210,8 @@ defmodule Handbean.Memory.ReflectorTest do
                        response: json(%{"type" => "ignore", "reason" => "No new durable fact"}),
                        provider_state: %{secret: "state-must-not-leak"},
                        previous_response_id: "prior-response",
+                       session_id: "stale-session",
+                       prompt_cache_key: "main-cache",
                        built_in_tools: [%{name: "web_search"}],
                        web_search: true,
                        x_search: %{allowed_domains: ["example.com"]},
@@ -235,6 +237,8 @@ defmodule Handbean.Memory.ReflectorTest do
       assert config.system_prompt =~ "Return exactly one JSON object"
       assert config.stream == false
       assert config.use_previous_response_id == false
+      assert config.session_id == context.conversation_id
+      assert config.prompt_cache_key == false
       assert config.max_tokens == 512
       assert config.max_output_tokens == 512
       assert config.temperature == 0

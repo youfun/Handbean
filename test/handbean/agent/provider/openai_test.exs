@@ -125,6 +125,86 @@ defmodule Handbean.Agent.Provider.OpenAICompleteTest do
   end
 
   describe "complete/3 request formatting" do
+    test "cache keys and session headers follow explicit and conversation identity precedence" do
+      cases = [
+        {%{}, nil, nil},
+        {%{conversation_id: "conversation-a"}, "conversation-a", "conversation-a"},
+        {%{session_id: "session-a", conversation_id: "conversation-a"}, "session-a", "session-a"},
+        {%{
+           prompt_cache_key: "cache-a",
+           session_id: "session-a",
+           conversation_id: "conversation-a"
+         }, "cache-a", "session-a"},
+        {%{prompt_cache_key: "cache-only"}, "cache-only", nil},
+        {%{prompt_cache_key: false, session_id: "session-a"}, nil, "session-a"},
+        {%{prompt_cache_key: false, conversation_id: "conversation-a"}, nil, "conversation-a"},
+        {%{session_id: "", conversation_id: "conversation-a"}, "conversation-a",
+         "conversation-a"},
+        {%{session_id: "", conversation_id: ""}, nil, nil}
+      ]
+
+      for {overrides, cache_key, session_id} <- cases do
+        config = Map.merge(config_that_captures_request(__MODULE__), overrides)
+        assert {:ok, _} = OpenAI.complete([Message.user("Hi")], [], config)
+        assert_received {:request_body, body}
+        decoded = Handbean.JSON.decode!(body)
+
+        if cache_key do
+          assert decoded["prompt_cache_key"] == cache_key
+        else
+          refute Map.has_key?(decoded, "prompt_cache_key")
+        end
+
+        assert_received {:request_headers, headers}
+
+        assert List.keyfind(headers, "user-agent", 0) ==
+                 {"user-agent", Handbean.Agent.Provider.RequestIdentity.user_agent()}
+
+        for name <- ["x-session-id", "session-id"] do
+          assert Enum.filter(headers, &(elem(&1, 0) == name)) ==
+                   if(session_id, do: [{name, session_id}], else: [])
+        end
+      end
+    end
+
+    test "custom user agent and case-insensitive extra headers override defaults without duplicates" do
+      for extra_headers <- [
+            [{"X-Custom", "kept"}],
+            [
+              {"User-Agent", "extra-agent"},
+              {"X-Session-ID", "extra-x-session"},
+              {"Session-Id", "extra-session"},
+              {"X-Custom", "kept"}
+            ]
+          ] do
+        config =
+          config_that_captures_request(__MODULE__)
+          |> Map.merge(%{
+            user_agent: "custom-agent",
+            session_id: "session-a",
+            extra_headers: extra_headers
+          })
+
+        assert {:ok, _} = OpenAI.complete([Message.user("Hi")], [], config)
+        assert_received {:request_body, _}
+        assert_received {:request_headers, headers}
+
+        expected =
+          Map.merge(
+            %{
+              "user-agent" => "custom-agent",
+              "x-session-id" => "session-a",
+              "session-id" => "session-a"
+            },
+            Map.new(extra_headers, fn {name, value} -> {String.downcase(name), value} end)
+          )
+
+        for {name, value} <- expected do
+          assert Enum.filter(headers, &(elem(&1, 0) == name)) == [{name, value}]
+        end
+      end
+    end
+
     test "formats user messages correctly" do
       config = config_that_captures_request(__MODULE__)
 

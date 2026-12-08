@@ -84,7 +84,12 @@ defmodule Handbean.Attachments.History do
           []
       end
 
-    stamp_entry_id(messages, entry["id"])
+    messages
+    |> Enum.map(fn
+      %Message{role: :user} = message -> %{message | runtime_context: entry["runtime_context"]}
+      message -> message
+    end)
+    |> stamp_entry_id(entry["id"])
   end
 
   def to_messages(_, _, _), do: []

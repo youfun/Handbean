@@ -19,6 +19,7 @@ defmodule Handbean.Agent.Turn do
     Events,
     Hooks,
     ProviderInvocation,
+    RuntimeContext,
     StreamTracker,
     ToolExecution
   }
@@ -95,9 +96,10 @@ defmodule Handbean.Agent.Turn do
   # ── Approval execution ──
 
   defp continue_after_approval(state, [], _batch_calls, denied_blocks, opts) do
+    {llm_blocks, denied_blocks} = Executor.project_llm_blocks(denied_blocks, state)
     Events.emit_denied_tool_ends(denied_blocks, opts, state.turn)
     emit_resumed_turn_end(state, opts)
-    result_msg = Message.tool_results(denied_blocks)
+    result_msg = Message.tool_results(llm_blocks)
 
     state
     |> ToolExecution.append_results([result_msg])
@@ -130,20 +132,20 @@ defmodule Handbean.Agent.Turn do
         execution.ui_blocks ++ execution.denied_blocks
       )
 
-    merged_msg = %{
-      execution.result_msg
-      | content: Enum.map(all_ui_blocks, &Executor.strip_details/1)
-    }
+    {llm_blocks, all_ui_blocks} = Executor.project_llm_blocks(all_ui_blocks, execution.state)
+    merged_msg = %{execution.result_msg | content: llm_blocks}
+    denied_ids = MapSet.new(execution.denied_blocks, & &1.tool_use_id)
+    denied_blocks = Enum.filter(all_ui_blocks, &MapSet.member?(denied_ids, &1.tool_use_id))
 
     Events.emit_tool_ends(
       execution.executable,
-      execution.ui_blocks,
+      all_ui_blocks,
       execution.opts,
       execution.state.turn
     )
 
     Events.emit_denied_tool_ends(
-      execution.denied_blocks,
+      denied_blocks,
       execution.opts,
       execution.state.turn
     )
@@ -185,7 +187,7 @@ defmodule Handbean.Agent.Turn do
     )
 
     # session_start middleware
-    state = mw_run(state, :session_start)
+    state = state |> mw_run(:session_start) |> RuntimeContext.prepare()
 
     # before_agent_start hook (blockable — call HookPipeline directly)
     state = Hooks.before_agent_start(state, opts)
@@ -497,6 +499,7 @@ defmodule Handbean.Agent.Turn do
   defp do_provider_completion(state, opts, outbound_messages, provider_config) do
     provider = state.config.provider
     {provider_config, tool_defs} = Catalog.for_completion(state, opts, provider_config)
+    outbound_messages = RuntimeContext.project(outbound_messages, state, provider_config)
 
     estimated_tokens =
       Compactor.request_tokens(outbound_messages, state.usage_anchor,
@@ -575,7 +578,48 @@ defmodule Handbean.Agent.Turn do
       |> ProviderInvocation.build_config()
       |> Map.delete(:provider_state)
 
-    [tool_defs: Catalog.active_defs(state, opts), provider_config: provider_config]
+    [
+      tool_defs: Catalog.active_defs(state, opts),
+      provider_config: provider_config,
+      cache_fork_messages: RuntimeContext.project(ModelContext.visible(state), state, %{})
+    ]
+  end
+
+  defp dispatch_provider_result(
+         {:ok, %{stop_reason: :tool_use, messages: new_msgs, usage: usage} = response},
+         %{provider_config: %{final_turn?: true}} = completion,
+         streamed_text,
+         _provider_t0
+       ) do
+    results =
+      new_msgs
+      |> Enum.flat_map(&Message.tool_calls/1)
+      |> Enum.map(fn call ->
+        Message.tool_result_block(call.id, "Tool not executed: final agent step reached", true)
+      end)
+
+    state =
+      record_provider_response(
+        completion.state,
+        completion.opts,
+        new_msgs,
+        usage,
+        response,
+        :after_completion,
+        completion
+      )
+      |> State.append_messages([Message.tool_results(results)])
+
+    StreamTracker.emit_completion(
+      completion.streaming?,
+      completion.stream_tracker,
+      streamed_text,
+      new_msgs,
+      fn payload -> emit(completion.opts, :message_delta, payload) end,
+      &emit_assistant_messages(completion.opts, &1)
+    )
+
+    %{state | status: :max_turns, error: "Provider requested tools on the final agent step"}
   end
 
   defp dispatch_provider_result(
@@ -621,7 +665,7 @@ defmodule Handbean.Agent.Turn do
         usage,
         response,
         :after_tool_request,
-        length(completion.outbound_messages)
+        completion
       )
 
     StreamTracker.emit_completion(
@@ -651,7 +695,7 @@ defmodule Handbean.Agent.Turn do
         usage,
         response,
         :after_completion,
-        length(completion.outbound_messages)
+        completion
       )
 
     StreamTracker.emit_completion(
@@ -666,7 +710,7 @@ defmodule Handbean.Agent.Turn do
     continue_after_end_turn(state, new_msgs, completion.opts)
   end
 
-  defp record_provider_response(state, opts, new_msgs, usage, response, middleware, sent_count) do
+  defp record_provider_response(state, opts, new_msgs, usage, response, middleware, completion) do
     emit_provider_items(opts, new_msgs)
 
     state =
@@ -676,7 +720,21 @@ defmodule Handbean.Agent.Turn do
       |> State.merge_usage(usage)
       |> State.merge_provider_state(Map.get(response, :provider_state, %{}))
       |> State.put_provider_response_metadata(Map.get(response, :response_metadata, %{}))
-      |> ModelContext.note_anchor(usage, sent_count)
+      |> ModelContext.note_anchor(usage, length(completion.outbound_messages))
+
+    state =
+      if state.usage_anchor do
+        anchor =
+          Compactor.cache_fork_anchor(
+            completion.outbound_messages,
+            completion.tool_defs,
+            completion.provider_config
+          )
+
+        %{state | usage_anchor: Map.put(state.usage_anchor, :cache_fork, anchor)}
+      else
+        state
+      end
 
     emit(opts, :usage_updated, %{usage: state.usage})
     if state.config.delegated?, do: emit(opts, :delegation_usage, state.usage)
@@ -962,8 +1020,9 @@ defmodule Handbean.Agent.Turn do
   end
 
   defp execute_or_skip_blocked_tools(state, [], denied_blocks, opts) do
+    {llm_blocks, denied_blocks} = Executor.project_llm_blocks(Enum.reverse(denied_blocks), state)
     Events.emit_denied_tool_ends(denied_blocks, opts, state.turn)
-    result_msg = Message.tool_results(Enum.reverse(denied_blocks))
+    result_msg = Message.tool_results(llm_blocks)
 
     state
     |> ToolExecution.append_results([result_msg])
@@ -996,25 +1055,27 @@ defmodule Handbean.Agent.Turn do
       "[Turn] tool execution complete count=#{length(execution.allowed_calls)} duration_ms=#{duration_ms}"
     )
 
+    {llm_blocks, all_ui_blocks} =
+      Executor.project_llm_blocks(execution.ui_blocks ++ execution.denied_blocks, execution.state)
+
+    denied_ids = MapSet.new(execution.denied_blocks, & &1.tool_use_id)
+    denied_blocks = Enum.filter(all_ui_blocks, &MapSet.member?(denied_ids, &1.tool_use_id))
+
     Events.emit_executed_tool_ends(
       execution.state,
       execution.allowed_calls,
-      execution.ui_blocks,
+      all_ui_blocks,
       execution.opts,
       duration_ms
     )
 
     Events.emit_denied_tool_ends(
-      execution.denied_blocks,
+      denied_blocks,
       execution.opts,
       execution.state.turn
     )
 
-    merged_msg = %{
-      execution.result_msg
-      | content:
-          Enum.map(execution.ui_blocks ++ execution.denied_blocks, &Executor.strip_details/1)
-    }
+    merged_msg = %{execution.result_msg | content: llm_blocks}
 
     execution.state
     |> ToolExecution.append_results([merged_msg])

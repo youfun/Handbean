@@ -7,7 +7,7 @@ defmodule Handbean.Tool.Builtin.WriteArtifact do
   @impl true
   def description,
     do:
-      "Create or fully rewrite a durable Markdown artifact in the current conversation. Use a new slug with expected_revision omitted or null to create; updating requires the revision returned by a complete read. Never reuse stale content after a conflict."
+      "Create/rewrite durable Markdown in this conversation. Create: new slug, omit/null expected_revision. Update: revision from a complete read. On conflict read and merge, never reuse stale content."
 
   @impl true
   def hint,
@@ -23,20 +23,19 @@ defmodule Handbean.Tool.Builtin.WriteArtifact do
       properties: %{
         artifact: %{
           type: "string",
-          description: "Existing UUID or slug, or a new lowercase slug."
+          description: "Existing UUID/slug or new lowercase slug"
         },
         title: %{
           type: "string",
           minLength: 1,
           maxLength: 200,
-          description: "Nonblank title, at most 200 characters and 1024 UTF-8 bytes."
+          description: "Nonblank; max 200 characters/1024 UTF-8 bytes"
         },
         content: %{type: "string", description: "Complete Markdown, at most 256 KiB UTF-8."},
         expected_revision: %{
           type: ["integer", "null"],
           minimum: 1,
-          description:
-            "Omit or use null only to create; existing documents require their current revision."
+          description: "Current revision to update; omit/null only to create"
         }
       }
     }

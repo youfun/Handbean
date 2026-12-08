@@ -25,10 +25,9 @@ defmodule Handbean.Tool.Builtin.FileSearch do
 
   @impl true
   def description do
-    "Find files by 1–2 filename fragments, not a natural-language sentence. " <>
-      "A `*` or `?` without `/` matches the file name only; include `/` or `**` to match the full relative path (for example desktop/**/*webview*). " <>
-      "`*.ex` filters by extension. `!test/` excludes a path substring. " <>
-      "Does not search file contents — use grep for that."
+    "Find files by 1–2 name fragments, not sentences. * or ? without / matches names only; " <>
+      "/ or ** matches relative paths. *.ex filters extensions; !test/ excludes path substrings. " <>
+      "For contents use grep."
   end
 
   @impl true
@@ -39,19 +38,19 @@ defmodule Handbean.Tool.Builtin.FileSearch do
         query: %{
           type: "string",
           description:
-            "1–2 filename fragments, an extension (`*.ex`), a path glob (`desktop/**/*webview*`), or an exclusion (`!test/`). Not a sentence, and not file contents."
+            "Name fragments, extension (*.ex), path glob (desktop/**/*webview*), or exclusion (!test/)."
         },
         path: %{
           type: "string",
           description:
-            "Workspace-relative prefix; an external path requires per-call approval unless the run is yolo"
+            "Workspace-relative prefix; external paths need per-call approval unless yolo"
         },
         exclude: %{
           type: "array",
           items: %{type: "string"},
           description: "Path substrings to exclude"
         },
-        cursor: %{type: "string", description: "Opaque next_cursor from a previous result"},
+        cursor: %{type: "string", description: "Prior next_cursor"},
         limit: %{type: "integer", description: "Max results to return", default: 20}
       },
       required: ["query"]

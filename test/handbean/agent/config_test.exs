@@ -4,6 +4,57 @@ defmodule Handbean.Agent.ConfigTest do
   alias Handbean.Agent.Config
   alias Handbean.Agent.Tool.Executor
 
+  describe "context editing" do
+    test "defaults to provider capability and can be disabled explicitly" do
+      section = Handbean.Agent.ModelContext.prompt_section()
+
+      for provider <- [Handbean.Agent.Provider.OpenAI, Handbean.Agent.Provider.Cursor],
+          enabled <- [true, false] do
+        config =
+          Config.from_opts(
+            provider: provider,
+            system_prompt: "Base",
+            context_editing: enabled
+          )
+
+        assert config.context_editing == enabled
+
+        assert String.contains?(config.system_prompt, section) ==
+                 Handbean.Agent.ModelContext.enabled?(config)
+      end
+
+      direct = %Config{provider: Handbean.Agent.Provider.OpenAI}
+      assert direct.context_editing
+      assert Handbean.Agent.ModelContext.enabled?(direct)
+
+      assert Config.from_opts(provider: direct.provider, system_prompt: "Base").system_prompt =~
+               section
+    end
+
+    test "model switches retain an explicit opt-out and update provider-dependent guidance" do
+      for enabled <- [true, false] do
+        initial =
+          Config.from_opts(
+            provider: Handbean.Agent.Provider.OpenAI,
+            system_prompt: "Base",
+            context_editing: enabled
+          )
+
+        switched = Config.reconfigure_model(initial, provider: Handbean.Agent.Provider.Cursor)
+        assert switched.context_editing == enabled
+        refute switched.system_prompt =~ Handbean.Agent.ModelContext.prompt_section()
+
+        restored = Config.reconfigure_model(switched, provider: Handbean.Agent.Provider.OpenAI)
+        assert restored.context_editing == enabled
+        section = Handbean.Agent.ModelContext.prompt_section()
+        assert String.contains?(restored.system_prompt, section) == enabled
+
+        assert String.replace(restored.system_prompt, section, "") ==
+                 String.replace(initial.system_prompt, section, "")
+      end
+    end
+  end
+
   describe "provider resolution" do
     test "uses ZenMux adapter when provider field is zenmux" do
       config = Config.from_opts(provider_config: %{provider: "zenmux", api: :openai})
@@ -261,6 +312,30 @@ defmodule Handbean.Agent.ConfigTest do
   end
 
   describe "workspace prompt contract" do
+    test "handoff changes retain the static conversation prompt and tool context" do
+      opts = [
+        system_prompt: "Base",
+        conversation_id: "child",
+        created_by_conversation_id: "parent"
+      ]
+
+      first =
+        Config.from_opts(
+          opts ++ [origin: %{"conversation_id" => "origin-a", "handoff_id" => "a"}]
+        )
+
+      second =
+        Config.from_opts(
+          opts ++ [origin: %{"conversation_id" => "origin-b", "handoff_id" => "b"}]
+        )
+
+      assert first.system_prompt == second.system_prompt
+      assert first.system_prompt =~ "created_by_conversation_id: parent"
+      refute first.system_prompt =~ "active_origin_conversation_id:"
+      assert first.context.origin_conversation_id == "origin-a"
+      assert second.context.handoff_id == "b"
+    end
+
     test "injects the current workspace as the default command directory" do
       workspace =
         Path.join(

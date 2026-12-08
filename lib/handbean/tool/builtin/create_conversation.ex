@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.CreateConversation do
     module: Handbean.Conversations.Collaboration,
     action: :create,
     description:
-      "Delegate a persistent task in the current or an explicitly authorized workspace. Shared directory is NOT an isolated checkout. The child is a separate persistent conversation and uses the target workspace's permission mode. mode read_only (default) can only read; mode write may edit that workspace. In the current workspace, omit model or pass current to inherit this conversation's model; if reasoning_level is also omitted, inherit this run's level when the model supports it. In another workspace, omit model or pass current to use the target workspace default model and omit reasoning_level to use that model's default. Use list_models with the target workspace to choose another model and supported reasoning_level. Cross-workspace creation requires approval unless yolo. Reuse request_id on retry; changed target, mode, model, or reasoning level conflicts.",
+      "Create a persistent child conversation here/in an authorized workspace with target permissions. Shared directories are NOT isolated checkouts. Cross-workspace needs approval unless yolo. Choose models/levels via target list_models. Reuse request_id on retry; target/mode/model/level changes conflict.",
     schema: %{
       type: "object",
       additionalProperties: false,
@@ -18,25 +18,24 @@ defmodule Handbean.Tool.Builtin.CreateConversation do
         workspace: %{
           type: "string",
           maxLength: 256,
-          description:
-            "Optional exact registered target workspace id. Omit for the current workspace."
+          description: "Exact registered workspace id; omit for current."
         },
         model: %{
           type: "string",
           maxLength: 256,
           description:
-            "Complete model id returned by list_models. Omit or pass current to inherit in the current workspace, or use the target default across workspaces."
+            "Full list_models id. Omit/current: inherit here; target workspace default across workspaces."
         },
         reasoning_level: %{
           type: "string",
           maxLength: 32,
           description:
-            "Optional supported reasoning level. When omitted, inherit the current run's level in the current workspace when supported; across workspaces use the selected target model's default."
+            "Supported level. Omit: inherit here when supported; selected model's default across workspaces."
         },
         mode: %{
           type: "string",
           enum: ["read_only", "write"],
-          description: "read_only (default) or write. write edits the target workspace."
+          description: "read_only (default): reads only; write: edits target workspace"
         }
       }
     }

@@ -171,7 +171,7 @@ defmodule Handbean.Agent.Provider.OpenAICompat do
     if tool_defs != [] do
       body
       |> Map.put(:tools, Enum.map(tool_defs, &to_openai_tool/1))
-      |> Map.put(:tool_choice, "auto")
+      |> Map.put(:tool_choice, config[:tool_choice] || "auto")
     else
       body
     end
@@ -430,6 +430,7 @@ defmodule Handbean.Agent.Provider.OpenAICompat do
       %{
         reason: message,
         status: status,
+        body: body,
         headers: headers,
         retry_after_ms: retry_after_header(headers)
       }
@@ -482,6 +483,8 @@ defmodule Handbean.Agent.Provider.OpenAICompat do
       [json: body, headers: headers]
       |> Keyword.merge(default_req_opts)
       |> Keyword.merge(caller_opts)
+      # Retry classification belongs here (or to Turn), not Req's status-only loop.
+      |> Keyword.put(:retry, false)
 
     result =
       if is_atom(req_mod) do
@@ -495,7 +498,14 @@ defmodule Handbean.Agent.Provider.OpenAICompat do
         {:ok, resp}
 
       {:ok, %{status: status} = resp} ->
-        case do_retry.(status, attempt) do
+        decision =
+          if Handbean.Agent.Provider.Retry.hard_quota_exhausted?(Map.get(resp, :body)) do
+            :stop
+          else
+            do_retry.(status, attempt)
+          end
+
+        case decision do
           :retry ->
             attempt_request(req_mod, url, body, headers, attempt + 1, do_retry, config)
 

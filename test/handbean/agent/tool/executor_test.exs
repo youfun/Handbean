@@ -55,7 +55,7 @@ defmodule Handbean.Agent.Tool.ExecutorTest do
   describe "execute_all/2" do
     test "successful edit_context marks the run as diverged from its transcript" do
       state =
-        State.init(%Config{}, [
+        State.init(%Config{provider: Handbean.Agent.Provider.OpenAI}, [
           Handbean.Agent.Message.user("original"),
           Handbean.Agent.Message.assistant("replace this exact span")
         ])

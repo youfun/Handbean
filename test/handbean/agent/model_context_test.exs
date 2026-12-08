@@ -8,6 +8,66 @@ defmodule Handbean.Agent.ModelContextTest do
     def context_editing?, do: false
   end
 
+  test "effective capability combines the run option with the provider contract" do
+    assert ModelContext.enabled?(%Config{provider: Handbean.Agent.Provider.OpenAI})
+    refute ModelContext.enabled?(%Config{provider: HiddenContext})
+    refute ModelContext.enabled?(%Config{provider: nil})
+
+    refute ModelContext.enabled?(%Config{
+             provider: Handbean.Agent.Provider.OpenAI,
+             context_editing: false
+           })
+  end
+
+  test "tool result budgets follow the effective capability without changing result data" do
+    result = Message.tool_results([Message.tool_result_block("read-1", "read data")])
+
+    for provider <- [Handbean.Agent.Provider.OpenAI, HiddenContext], enabled <- [true, false] do
+      config =
+        Config.from_opts(provider: provider, context_editing: enabled, system_prompt: "Base")
+
+      state = %State{config: config, messages: [Message.user("task")]}
+      appended = Handbean.Agent.Turn.ToolExecution.append_results(state, [result])
+      block = appended.messages |> List.last() |> Map.fetch!(:content) |> hd()
+
+      assert String.contains?(block.content, "[context: ~") == ModelContext.enabled?(config)
+      assert String.starts_with?(block.content, "read data")
+      assert block.tool_use_id == "read-1"
+      assert hd(appended.messages) == hd(state.messages)
+
+      unless ModelContext.enabled?(config), do: assert(List.last(appended.messages) == result)
+    end
+  end
+
+  test "direct context tools reject a disabled execution context" do
+    context = %{
+      context_editing: false,
+      model_messages: [Message.user("task"), Message.assistant("verbose log")]
+    }
+
+    assert {:error, "Context editing is disabled."} =
+             Handbean.Tool.Builtin.ReadContext.execute(%{}, context)
+
+    assert {:error, "Context editing is disabled."} =
+             Handbean.Tool.Builtin.EditContext.execute(
+               %{"old_text" => "verbose log", "new_text" => "short"},
+               context
+             )
+
+    enabled = %{context | context_editing: true}
+    assert {:ok, view} = Handbean.Tool.Builtin.ReadContext.execute(%{}, enabled)
+    assert view =~ "verbose log"
+
+    assert {:ok, _, %{model_context: [task, revised]}} =
+             Handbean.Tool.Builtin.EditContext.execute(
+               %{"old_text" => "verbose log", "new_text" => "short"},
+               enabled
+             )
+
+    assert task == Message.user("task")
+    assert revised.content == "short"
+  end
+
   test "install drops server continuation and bumps the context generation" do
     config = Config.from_opts(provider: Handbean.Agent.Provider.OpenAI, provider_config: %{})
 

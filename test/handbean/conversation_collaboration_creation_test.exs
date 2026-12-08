@@ -57,7 +57,7 @@ defmodule Handbean.ConversationCollaborationCreationTest do
     assert agent_config.context.origin_conversation_id == c.source
     assert agent_config.context.created_by_conversation_id == c.source
     assert agent_config.system_prompt =~ "created_by_conversation_id: #{c.source}"
-    assert agent_config.system_prompt =~ "active_origin_conversation_id: #{c.source}"
+    refute agent_config.system_prompt =~ "active_origin_conversation_id:"
 
     assert agent_config.system_prompt =~ "automatic terminal report"
     assert agent_config.system_prompt =~ "purpose: result"

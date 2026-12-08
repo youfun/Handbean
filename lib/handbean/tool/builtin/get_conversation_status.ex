@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.GetConversationStatus do
     module: Handbean.Conversations,
     action: :status,
     description:
-      "Read a durable conversation's runtime status, including historical conversations without a Session. Idle does not mean success.",
+      "Read durable conversation runtime status, even without a Session. Idle is not success.",
     schema: %{
       type: "object",
       additionalProperties: false,
@@ -14,8 +14,7 @@ defmodule Handbean.Tool.Builtin.GetConversationStatus do
       properties: %{
         conversation: %{
           type: "string",
-          description:
-            "Exact conversation id. A different workspace requires per-call approval unless the run is yolo. Not a title."
+          description: "Exact id, not title. Cross-workspace needs per-call approval unless yolo."
         }
       }
     }

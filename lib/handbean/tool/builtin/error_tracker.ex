@@ -20,7 +20,7 @@ defmodule Handbean.Tool.Builtin.ErrorTracker do
   @impl true
   def description do
     """
-    Inspect application exceptions recorded by ErrorTracker. Use list first, then get for recent sanitized context and stack traces. List supports stable cursor pagination and filters for status, classification, tool, and occurrence time. Resolve only after the defect is fixed and verified, or after confirming it is transient; a new occurrence will reopen it. Mute only permanently noisy errors. Errors raised by the automatic debugger itself are omitted from list to prevent feedback loops.
+    Inspect recorded exceptions: list, then get recent sanitized context/stack traces. List has stable cursors and status/classification/tool/time filters; excludes automatic-debugger errors to prevent loops. Resolve only verified fixes or confirmed transients; recurrence reopens. Mute only permanently noisy errors.
     """
   end
 
@@ -35,7 +35,7 @@ defmodule Handbean.Tool.Builtin.ErrorTracker do
         id: %{type: "integer", minimum: 1},
         limit: %{type: "integer", minimum: 1, maximum: @max_list},
         occurrences: %{type: "integer", minimum: 1, maximum: @max_occurrences},
-        cursor: %{type: "string", description: "Opaque cursor returned by a prior list call"},
+        cursor: %{type: "string", description: "Prior list cursor"},
         status: %{type: "string", enum: @statuses},
         muted: %{type: "boolean"},
         failure_class: %{type: "string"},

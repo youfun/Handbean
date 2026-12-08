@@ -667,10 +667,15 @@ defmodule Handbean.Permissions.AutoReviewTest do
       provider: RunProvider,
       model: "cursor/grok-4.7",
       working_directory: dir,
+      context: %{conversation_id: "review-main-conversation"},
       provider_config: %{
         provider_key: "cursor",
         notify_pid: parent,
-        model: "grok-4.7"
+        model: "grok-4.7",
+        session_id: "stale-session",
+        prompt_cache_key: "main-cache",
+        previous_response_id: "main-response",
+        provider_state: %{response_id: "main-response"}
       }
     }
 
@@ -691,7 +696,11 @@ defmodule Handbean.Permissions.AutoReviewTest do
     assert_received {:reviewed_config, sent}
     assert sent.model == "cursor/grok-4.7"
     assert sent.provider_key == "cursor"
+    assert sent.session_id == "review-main-conversation"
+    assert sent.prompt_cache_key == false
+    assert sent.use_previous_response_id == false
     refute Map.has_key?(sent, :conversation_id)
     refute Map.has_key?(sent, :provider_state)
+    refute Map.has_key?(sent, :previous_response_id)
   end
 end

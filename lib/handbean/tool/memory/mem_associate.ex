@@ -15,8 +15,7 @@ defmodule Handbean.Tool.Memory.MemAssociate do
 
   @impl true
   def description do
-    "Associate two memories together. " <>
-      "Use to link related facts, patterns, or preferences."
+    "Link related memories."
   end
 
   @impl true
@@ -24,11 +23,11 @@ defmodule Handbean.Tool.Memory.MemAssociate do
     %{
       type: "object",
       properties: %{
-        source_id: %{type: "integer", description: "ID of the source engram"},
-        target_id: %{type: "integer", description: "ID of the target engram"},
+        source_id: %{type: "integer", description: "Source memory ID"},
+        target_id: %{type: "integer", description: "Target memory ID"},
         kind: %{
           type: "string",
-          description: "Relationship: related, contradicts, example_of, context_for, reinforces"
+          description: "related, contradicts, example_of, context_for, reinforces"
         }
       },
       required: ["source_id", "target_id", "kind"]

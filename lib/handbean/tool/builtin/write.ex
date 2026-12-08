@@ -15,10 +15,8 @@ defmodule Handbean.Tool.Builtin.Write do
 
   @impl true
   def description do
-    "Write content to a file, creating parent directories if needed. " <>
-      "Overwrites existing files. Use write for new files, small full-file rewrites, " <>
-      "or broad changes where replacing the whole file is clearer than many edits. " <>
-      "Use edit for precise text replacements, including multiple replacements in one call."
+    "Write/overwrite a file, creating parents. Use for new files or full rewrites; " <>
+      "use edit for precise replacements/batches."
   end
 
   @impl true
@@ -36,13 +34,13 @@ defmodule Handbean.Tool.Builtin.Write do
         file_path: %{
           type: "string",
           description:
-            "File path. Prefer a workspace-relative path such as workspace-check.txt or reports/summary.md. A leading / means filesystem root, not workspace root; external paths require per-call approval unless the run is yolo."
+            "Prefer workspace-relative. Leading / is filesystem root; external paths need per-call approval unless yolo."
         },
         content: %{type: "string", description: "Content to write to the file"},
         retry_of: %{
           type: "string",
           description:
-            "operation_id from a failed write. Reuses the saved content; send only the small field that changed. Mutually exclusive with content."
+            "Failed write's operation_id: reuse saved content, send only changed fields. Mutually exclusive with content."
         }
       },
       required: ["file_path"]

@@ -8,7 +8,7 @@ defmodule Handbean.Tool.Extension.MountDrop do
 
   @impl true
   def description do
-    "Remove an in-memory mount by id: unregister its tools and stop its workers."
+    "Unmount by id: unregister tools, stop workers."
   end
 
   @impl true

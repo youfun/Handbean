@@ -16,11 +16,8 @@ defmodule Handbean.Tool.Builtin.Edit do
 
   @impl true
   def description do
-    "Replace text in a file using exact string replacement. " <>
-      "Use old_string/new_string for one replacement, or edits/replacements for multiple " <>
-      "ordered replacements in one call. Prefer edit for precise changes; use write only for " <>
-      "new files or complete rewrites. If matching fails, re-read the file and retry with " <>
-      "current exact text. Supports fuzzy matching for whitespace/normalization differences."
+    "Replace file text singly or in ordered batches; whitespace/normalization fuzzy matching supported. " <>
+      "On mismatch re-read for exact text. New files/full rewrites: write."
   end
 
   @impl true
@@ -36,30 +33,27 @@ defmodule Handbean.Tool.Builtin.Edit do
       properties: %{
         file_path: %{
           type: "string",
-          description:
-            "Path to the file to edit. External paths require per-call approval unless the run is yolo."
+          description: "External paths need per-call approval unless yolo."
         },
         old_string: %{
           type: "string",
-          description:
-            "Text to replace for a single edit (must be unique unless replace_all is true)"
+          description: "Single-edit match; unique unless replace_all"
         },
-        new_string: %{type: "string", description: "Replacement text for a single edit"},
+        new_string: %{type: "string", description: "Single-edit replacement"},
         edits: %{
           type: "array",
-          description:
-            "Multiple ordered replacements to apply in one call. Use this instead of repeated edit calls for separate precise changes.",
+          description: "Ordered batch instead of repeated calls",
           items: %{
             type: "object",
             properties: %{
               old_string: %{
                 type: "string",
-                description: "Text to replace (must be unique unless replace_all is true)"
+                description: "Match; unique unless replace_all"
               },
               new_string: %{type: "string", description: "Replacement text"},
               replace_all: %{
                 type: "boolean",
-                description: "Replace all occurrences for this replacement",
+                description: "Replace every match",
                 default: false
               }
             },
@@ -68,22 +62,22 @@ defmodule Handbean.Tool.Builtin.Edit do
         },
         replacements: %{
           type: "array",
-          description: "Alias for edits. Each item has old_string and new_string."
+          description: "Alias for edits"
         },
         replace_all: %{type: "boolean", description: "Replace all occurrences", default: false},
         mode: %{
           type: "string",
-          description: "Edit mode: replace (default) or diff",
+          description: "replace or diff",
           default: "replace"
         },
         diff: %{
           type: "string",
-          description: "Unified diff content (when mode=diff)"
+          description: "Unified diff for mode=diff"
         },
         retry_of: %{
           type: "string",
           description:
-            "operation_id from a failed edit. Reuses saved new_string/diff; override only old_string or file_path."
+            "Failed operation_id: reuse new_string/diff; override only old_string/file_path."
         }
       },
       required: ["file_path"]

@@ -71,6 +71,9 @@ defmodule Handbean.Permissions.AutoReview do
       checkout_path: checkout,
       run_provider: state.config.provider,
       run_provider_config: state.config.provider_config || %{},
+      session_id:
+        state.config.context[:conversation_id] || state.config.provider_config[:session_id] ||
+          state.config.provider_config[:conversation_id],
       run_model: state.config.model
     }
 
@@ -263,6 +266,7 @@ defmodule Handbean.Permissions.AutoReview do
 
   defp model_transport(%{prompt: prompt} = request) do
     with {:ok, provider, config} <- review_provider(request),
+         config <- Map.put(config, :session_id, request.session_id),
          {:ok, response} <- ProviderGateway.complete(provider, [Message.user(prompt)], [], config),
          text when is_binary(text) and text != "" <- response_text(response) do
       {:ok, text}
@@ -319,7 +323,15 @@ defmodule Handbean.Permissions.AutoReview do
 
   defp call_config(provider_config, model, timeout, workspace) do
     provider_config
-    |> Map.drop([:provider_state, :system_prompt, :conversation_id, :run_id])
+    |> Map.drop([
+      :provider_state,
+      :previous_response_id,
+      :system_prompt,
+      :conversation_id,
+      :run_id
+    ])
+    |> Map.put(:use_previous_response_id, false)
+    |> Map.put(:prompt_cache_key, false)
     |> Map.put(:model, model)
     |> Map.put(:stream, false)
     |> Map.put(:receive_timeout, timeout)

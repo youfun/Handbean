@@ -17,9 +17,7 @@ defmodule Handbean.Tool.Builtin.PublishMedia do
 
   @impl true
   def description do
-    "Publish one PNG, JPEG, GIF, or WebP file from the current workspace or a " <>
-      "trusted tool-output directory into this conversation. The returned media " <>
-      "is shown in chat. Paths are never exposed as media URLs."
+    "Show one PNG/JPEG/GIF/WebP in this chat from workspace/trusted tool output. Paths are never media URLs."
   end
 
   @impl true
@@ -29,11 +27,11 @@ defmodule Handbean.Tool.Builtin.PublishMedia do
       properties: %{
         path: %{
           type: "string",
-          description: "Workspace-relative path or a path inside a trusted tool-output directory."
+          description: "Workspace-relative or trusted tool-output path"
         },
         filename: %{
           type: "string",
-          description: "Optional display filename. Defaults to the source filename."
+          description: "Display filename; default source filename"
         }
       },
       required: ["path"]

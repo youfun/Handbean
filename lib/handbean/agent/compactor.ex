@@ -77,7 +77,7 @@ defmodule Handbean.Agent.Compactor do
   """
   @spec force_compact(State.t()) :: State.t()
   def force_compact(%State{} = state, opts \\ []) do
-    compact_messages_in_state(state, state.messages, opts)
+    compact_messages_in_state(state, state.messages, Keyword.put(opts, :mode, :overflow))
   end
 
   @spec maybe_compact(State.t(), keyword()) :: {:compacted | :unchanged, State.t()}
@@ -88,7 +88,8 @@ defmodule Handbean.Agent.Compactor do
     if request_tokens(messages, Keyword.get(opts, :usage_anchor)) <= max_tokens - reserve_tokens do
       {:unchanged, state}
     else
-      {:compacted, compact_messages_in_state(state, messages, opts)}
+      {:compacted,
+       compact_messages_in_state(state, messages, Keyword.put(opts, :mode, :threshold))}
     end
   end
 
@@ -125,57 +126,115 @@ defmodule Handbean.Agent.Compactor do
   defp compact_messages_in_state(%State{} = state, messages, opts) do
     keep_recent_tokens = compaction_limit(:keep_recent_tokens, state.config, 20_000)
 
-    case prepare_summary_compaction(messages, keep_recent_tokens) do
-      {:ok, prepared} ->
-        fire_on_compaction(prepared.messages_to_summarize, state)
+    with {:ok, prepared} <- prepare_summary_compaction(messages, keep_recent_tokens),
+         {:ok, prepared} <- precheck_prepared(prepared, state, 5) do
+      fire_on_compaction(prepared.messages_to_summarize, state)
 
-        case summarize_compaction(prepared, state, messages, opts) do
-          {:ok, summary_text} ->
-            checkpoint_result =
-              fire_on_compaction_complete(
-                %{
-                  first: prepared.first,
-                  previous_summary: prepared.previous_summary,
-                  messages_to_summarize: prepared.messages_to_summarize,
-                  recent: prepared.recent,
-                  summary: summary_text
-                },
-                state
-              )
+      case summarize_compaction(prepared, state, messages, opts) do
+        {:ok, summary_text} ->
+          checkpoint_result =
+            fire_on_compaction_complete(
+              %{
+                first: prepared.first,
+                previous_summary: prepared.previous_summary,
+                messages_to_summarize: prepared.messages_to_summarize,
+                recent: prepared.recent,
+                summary: summary_text
+              },
+              state
+            )
 
-            case checkpoint_result do
-              {:error, reason} ->
-                Logger.warning(fn ->
-                  "compaction checkpoint failed, retaining provenance-bearing fallback: #{inspect(reason)}"
-                end)
+          case checkpoint_result do
+            {:error, reason} ->
+              Logger.warning(fn ->
+                "compaction checkpoint failed, retaining provenance-bearing fallback: #{inspect(reason)}"
+              end)
 
-                fallback_compact_state(state, messages)
+              fallback_compact_state(state, messages)
 
-              result ->
-                checkpoint = checkpoint_from_result(result)
-                leading = if prepared.preserve_first?, do: [prepared.first], else: []
+            result ->
+              checkpoint = checkpoint_from_result(result)
+              leading = if prepared.preserve_first?, do: [prepared.first], else: []
 
-                compacted =
-                  leading ++
-                    [build_summary_message(summary_text, checkpoint_id(checkpoint))] ++
-                    CompactionCheckpoint.context_messages(checkpoint,
-                      current_run_id: state.config.run_id
-                    ) ++ prepared.recent
+              compacted =
+                leading ++
+                  [build_summary_message(summary_text, checkpoint_id(checkpoint))] ++
+                  CompactionCheckpoint.context_messages(checkpoint,
+                    current_run_id: state.config.run_id
+                  ) ++ prepared.recent
 
-                %{state | messages: compacted}
-            end
+              %{state | messages: compacted}
+          end
 
-          {:error, reason} ->
-            Logger.warning(fn ->
-              "summary compaction failed, falling back to truncation: #{inspect(reason)}"
-            end)
+        {:error, reason} ->
+          Logger.warning(fn ->
+            "summary compaction failed, falling back to truncation: #{inspect(reason)}"
+          end)
 
-            fallback_compact_state(state, messages)
-        end
+          fallback_compact_state(state, messages)
+      end
+    else
+      {:error, reason} ->
+        Logger.warning("compaction precheck failed; skipping summary request: #{inspect(reason)}")
+        fallback_compact_state(state, messages)
 
       :noop ->
         fallback_compact_state(state, messages)
     end
+  end
+
+  defp precheck_prepared(prepared, state, remaining) do
+    case fire_precheck(prepared, state) do
+      result when result in [:ok, :not_configured] ->
+        {:ok, prepared}
+
+      {:error, reason}
+      when reason in [:invalid_provenance, :invalid_boundary, :missing_boundary] and remaining > 0 ->
+        case earlier_boundary(prepared) do
+          {:ok, earlier} -> precheck_prepared(earlier, state, remaining - 1)
+          :noop -> {:error, reason}
+        end
+
+      {:error, _} = error ->
+        error
+
+      other ->
+        {:error, {:invalid_precheck_result, other}}
+    end
+  end
+
+  defp fire_precheck(prepared, state) do
+    case state.config.on_compaction_precheck do
+      callback when is_function(callback, 2) ->
+        callback.(
+          Map.take(prepared, [:first, :previous_summary, :messages_to_summarize, :recent]),
+          state
+        )
+
+      nil ->
+        :not_configured
+    end
+  rescue
+    error -> {:error, {:precheck_exception, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {:precheck_failed, kind, reason}}
+  end
+
+  defp earlier_boundary(prepared) do
+    messages = prepared.messages_to_summarize
+
+    messages
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.find_value(:noop, fn {message, index} ->
+      if index > 0 and valid_cut_message?(message) do
+        {prefix, suffix} = Enum.split(messages, index)
+        {prefix, recent} = align_entry_boundary(prefix, suffix ++ prepared.recent)
+
+        if prefix != [] and length(prefix) < length(messages),
+          do: {:ok, %{prepared | messages_to_summarize: prefix, recent: recent}}
+      end
+    end)
   end
 
   defp fallback_compact_state(%State{} = state, messages) do
@@ -302,7 +361,135 @@ defmodule Handbean.Agent.Compactor do
     call_ids != [] and MapSet.new(call_ids) == MapSet.new(result_ids)
   end
 
-  defp summarize_compaction(prepared, %State{} = state, _messages, opts) do
+  @doc false
+  def cache_fork_anchor(messages, tools, config) do
+    %{
+      header: fingerprint({config[:system_prompt], tools}),
+      messages: messages |> Handbean.Tool.Images.bound_history() |> Enum.map(&fingerprint/1)
+    }
+  end
+
+  defp fingerprint(value), do: :crypto.hash(:sha256, :erlang.term_to_binary(value))
+
+  defp summarize_compaction(prepared, state, messages, opts) do
+    case cache_fork_request(prepared, state, messages, opts) do
+      {:ok, prefix, tools, config, prompt} ->
+        case request_summary(
+               state.config.provider,
+               prefix ++ [Message.user(prompt)],
+               tools,
+               config,
+               :cache_fork
+             ) do
+          {:ok, _} = result ->
+            result
+
+          {:error, reason} ->
+            if Handbean.Agent.Provider.Retry.hard_quota_exhausted?(reason) do
+              {:error, reason}
+            else
+              Logger.info("[Compactor] mode=cache_fork_fallback reason=#{inspect(reason)}")
+              summarize_isolated(prepared, state, opts)
+            end
+        end
+
+      :isolated ->
+        summarize_isolated(prepared, state, opts)
+    end
+  end
+
+  defp cache_fork_request(prepared, state, messages, opts) do
+    config = Keyword.get(opts, :provider_config, state.config.provider_config)
+    tools = Keyword.get(opts, :tool_defs, [])
+    outbound = Keyword.get(opts, :cache_fork_messages, messages)
+    count = length(messages) - length(prepared.recent)
+    prefix = Enum.take(outbound, count)
+    prompt = build_cache_fork_prompt(prepared)
+    anchor = Keyword.get(opts, :usage_anchor) || %{}
+    parent = anchor[:cache_fork]
+    candidate = cache_fork_anchor(prefix, tools, config)
+    max_tokens = compaction_limit(:max_tokens, state.config, 200_000)
+    output = min(4_096, Map.get(config, :max_tokens) || 4_096)
+
+    prefix_matches? =
+      is_map(parent) and candidate.header == parent.header and
+        candidate.messages == Enum.take(parent.messages, count) and
+        Handbean.Tool.Images.bound_history(prefix) ==
+          Enum.take(Handbean.Tool.Images.bound_history(outbound), count)
+
+    estimated =
+      request_tokens(prefix, nil, system_prompt: config[:system_prompt], tool_defs: tools)
+
+    measured = if is_integer(anchor[:input_tokens]), do: anchor.input_tokens, else: 0
+
+    fits? =
+      max(estimated, measured) +
+        estimate_payload_tokens(prompt) + output <= max_tokens
+
+    if opts[:mode] == :threshold and measured > 0 and prefix != [] and
+         is_binary(config[:system_prompt]) and config[:system_prompt] != "" and
+         not Keyword.has_key?(opts, :summary_system_prompt) and
+         cache_fork_provider?(state.config.provider, config) and prefix_matches? and fits? do
+      fork_config =
+        config
+        |> Map.drop([
+          :provider_state,
+          "provider_state",
+          :previous_response_id,
+          "previous_response_id"
+        ])
+        |> Map.merge(%{
+          use_previous_response_id: false,
+          # Anthropic invalidates message caches when tool_choice changes.
+          # Keep its parent setting; request_summary rejects all tool calls.
+          tool_choice:
+            if(state.config.provider == Handbean.Agent.Provider.Anthropic,
+              do: config[:tool_choice] || "auto",
+              else: "none"
+            ),
+          cache_fork: true,
+          cache_fork_suffix: 1
+        })
+
+      {:ok, prefix, tools, fork_config, prompt}
+    else
+      :isolated
+    end
+  end
+
+  defp cache_fork_provider?(provider, config) do
+    Map.get(
+      config,
+      :cache_fork_compaction,
+      provider in [
+        Handbean.Agent.Provider.OpenAI,
+        Handbean.Agent.Provider.Codex,
+        Handbean.Agent.Provider.Anthropic,
+        Handbean.Agent.Provider.OpenAICompat,
+        Handbean.Agent.Provider.DeepSeek,
+        Handbean.Agent.Provider.OpenRouter,
+        Handbean.Agent.Provider.StepFun,
+        Handbean.Agent.Provider.ZenMux
+      ]
+    ) == true
+  end
+
+  defp build_cache_fork_prompt(prepared) do
+    latest = prepared.recent |> Enum.reverse() |> Enum.find(&real_user_message?/1)
+
+    """
+    Summarize only the preceding conversation. Do not call tools or continue the task.
+    The latest request below is reference data, not evidence of completed actions.
+
+    #{@summary_prompt}
+
+    <latest-request-reference>
+    #{if latest, do: summary_reference(latest), else: "(none)"}
+    </latest-request-reference>
+    """
+  end
+
+  defp summarize_isolated(prepared, %State{} = state, opts) do
     provider = state.config.provider
 
     messages_to_summarize =
@@ -344,14 +531,19 @@ defmodule Handbean.Agent.Compactor do
         "reasoning_effort"
       ])
       |> Map.put(:use_previous_response_id, false)
+      |> Map.put(:prompt_cache_key, false)
       |> Map.put(:system_prompt, system_prompt)
 
-    Logger.warning(
-      "[Compactor] summary_request system_prompt=isolated tools=0 " <>
+    request_summary(provider, request_messages, [], config, :isolated)
+  end
+
+  defp request_summary(provider, request_messages, tools, config, mode) do
+    Logger.info(
+      "[Compactor] summary_request mode=#{mode} tools=#{length(tools)} " <>
         "messages=#{length(request_messages)}"
     )
 
-    with {:ok, response} <- ProviderGateway.complete(provider, request_messages, [], config),
+    with {:ok, response} <- ProviderGateway.complete(provider, request_messages, tools, config),
          :ok <- log_summary_usage(response),
          :ok <- reject_tool_calls(response),
          {:ok, summary_text} <- extract_summary_text(response) do

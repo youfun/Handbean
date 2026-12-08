@@ -182,7 +182,7 @@ defmodule Handbean.Memory.Reflector do
          false <- audit_present?(entries, checkpoint["id"]),
          memories <- active_memories(workspace.workspace_id),
          prompt <- build_prompt(checkpoint["summary"], memories),
-         {:ok, provider, provider_config} <- provider_request(workspace, opts),
+         {:ok, provider, provider_config} <- provider_request(workspace, opts, conversation_id),
          {:ok, response} <- complete_within(provider, prompt, provider_config, opts),
          {:ok, decision} <- parse_response(response) do
       persist_decision(conversation_id, checkpoint, decision, workspace.workspace_id, opts)
@@ -326,7 +326,7 @@ defmodule Handbean.Memory.Reflector do
     "Reflect on this bounded workspace input:\n" <> Handbean.JSON.encode!(input)
   end
 
-  defp provider_request(workspace, opts) do
+  defp provider_request(workspace, opts, conversation_id) do
     om = map_option(opts, :om)
     om_model = map_value(om, :model)
     model_ref = om_model || Keyword.get(opts, :model)
@@ -345,6 +345,8 @@ defmodule Handbean.Memory.Reflector do
       config =
         config
         |> isolate_provider_config()
+        |> Map.put(:session_id, conversation_id)
+        |> Map.put(:prompt_cache_key, false)
         |> apply_reasoning(model_entry, reasoning)
 
       {:ok, provider, config}

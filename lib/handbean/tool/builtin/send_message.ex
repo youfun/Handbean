@@ -13,11 +13,9 @@ defmodule Handbean.Tool.Builtin.SendMessage do
 
   @impl true
   def description do
-    "Send a user-visible message to this conversation and continue working. " <>
-      "Use for meaningful progress updates or information the user needs before the task ends. " <>
-      "A successful result means the message is saved in this chat; do not repeat it as assistant text. " <>
-      "This does not finish the run or wait for a reply. Give the final answer normally when done. " <>
-      "Use publish_media for images and send_conversation_message for another conversation."
+    "Post progress/needed information here while continuing work; no reply wait or run completion. " <>
+      "Success means saved in chat: do not repeat as assistant text. Give a normal final answer when done. " <>
+      "Images: publish_media; other conversations: send_conversation_message."
   end
 
   @impl true
@@ -29,7 +27,7 @@ defmodule Handbean.Tool.Builtin.SendMessage do
           type: "string",
           minLength: 1,
           maxLength: @max_message_chars,
-          description: "The complete message to show to the user. Markdown is supported."
+          description: "Complete user-visible Markdown message"
         }
       },
       required: ["message"],

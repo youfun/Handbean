@@ -14,7 +14,12 @@ defmodule Handbean.Agent.CompactorTest do
         ) do
       send(test_pid, {:summary_request, messages, tool_defs, config})
 
-      case summary_response do
+      response =
+        if config[:cache_fork],
+          do: Map.get(config, :fork_response, summary_response),
+          else: summary_response
+
+      case response do
         {:ok, text} when is_binary(text) ->
           {:ok,
            %{
@@ -61,6 +66,7 @@ defmodule Handbean.Agent.CompactorTest do
         compaction: compaction,
         run_id: Keyword.get(opts, :run_id),
         on_compaction: on_compaction,
+        on_compaction_precheck: Keyword.get(opts, :on_compaction_precheck),
         on_compaction_complete: on_compaction_complete
       )
 
@@ -163,6 +169,276 @@ defmodule Handbean.Agent.CompactorTest do
     expected = max(1, div(byte_size(Handbean.JSON.encode!(blocks)), 4))
 
     assert Compactor.request_tokens([Message.assistant_blocks(blocks)], nil) == expected
+  end
+
+  describe "summary precheck and cache fork" do
+    test "invalid provenance or edited context never sends a summary request" do
+      for reason <- [:invalid_provenance, :context_edited, :invalid_boundary] do
+        state = fork_state()
+
+        state = %{
+          state
+          | config: %{state.config | on_compaction_precheck: fn _, _ -> {:error, reason} end}
+        }
+
+        {:compacted, compacted} = Compactor.maybe_compact(state, fork_opts(state))
+        refute Enum.any?(compacted.messages, &summary_message?/1)
+        refute_received {:summary_request, _, _, _}
+      end
+    end
+
+    test "an earlier valid cut is summarized and passed unchanged to persistence" do
+      state = fork_state()
+      parent = self()
+
+      precheck = fn event, _ ->
+        if length(event.messages_to_summarize) > 1,
+          do: {:error, :invalid_provenance},
+          else: :ok
+      end
+
+      complete = fn event, _ ->
+        send(parent, {:checkpoint_event, event})
+        :ok
+      end
+
+      state = %{
+        state
+        | config: %{
+            state.config
+            | on_compaction_precheck: precheck,
+              on_compaction_complete: complete
+          }
+      }
+
+      {:compacted, compacted} = Compactor.maybe_compact(state, fork_opts(state))
+      assert_received {:checkpoint_event, %{messages_to_summarize: [summarized], recent: recent}}
+      assert summarized == Enum.at(state.messages, 1)
+      assert recent == Enum.drop(state.messages, 2)
+      assert Enum.any?(compacted.messages, &summary_message?/1)
+      assert_received {:summary_request, _, _, _}
+      refute_received {:summary_request, _, _, _}
+    end
+
+    test "a warm threshold fork retains the sent prefix, declarations, and session identity" do
+      state = fork_state()
+      opts = fork_opts(state)
+      {:compacted, compacted} = Compactor.maybe_compact(state, opts)
+      assert_received {:summary_request, messages, tools, config}
+      assert config.cache_fork
+      assert config.cache_fork_suffix == 1
+      assert config.system_prompt == opts[:provider_config].system_prompt
+      assert tools == opts[:tool_defs]
+      assert Enum.drop(messages, -1) == Enum.take(state.messages, 3)
+      assert List.last(messages).content =~ "<latest-request-reference>"
+      assert List.last(messages).content =~ "latest"
+      assert config.tool_choice == "none"
+      assert config.session_id == "main-session"
+      assert config.prompt_cache_key == "main-cache"
+      refute config.use_previous_response_id
+      refute Map.has_key?(config, :provider_state)
+      refute Map.has_key?(config, :previous_response_id)
+      assert Enum.any?(compacted.messages, &summary_message?/1)
+    end
+
+    test "Anthropic forks preserve the parent tool selection instead of invalidating message caches" do
+      parent = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(parent, {:anthropic_request, Handbean.JSON.decode!(body)})
+
+        Req.Test.json(conn, %{
+          "type" => "message",
+          "content" => [%{"type" => "text", "text" => summary_text("Anthropic")}],
+          "stop_reason" => "end_turn",
+          "usage" => %{"input_tokens" => 16_000, "output_tokens" => 50}
+        })
+      end)
+
+      for choice <- ["auto", "none"] do
+        state = fork_state()
+        state = %{state | config: %{state.config | provider: Handbean.Agent.Provider.Anthropic}}
+        opts = fork_opts(state)
+
+        config =
+          Map.merge(opts[:provider_config], %{
+            model: "claude-test",
+            api_key: "test",
+            tool_choice: choice,
+            req_options: [plug: {Req.Test, __MODULE__}]
+          })
+
+        {:ok, _} =
+          Handbean.Agent.Provider.Anthropic.complete(state.messages, opts[:tool_defs], config)
+
+        assert_received {:anthropic_request, main}
+
+        {:compacted, compacted} =
+          Compactor.maybe_compact(state, Keyword.put(opts, :provider_config, config))
+
+        assert_received {:anthropic_request, fork}
+        assert fork["tool_choice"] == main["tool_choice"]
+        assert fork["system"] == main["system"]
+        assert fork["tools"] == main["tools"]
+        assert length(fork["messages"]) == 4
+        assert Enum.any?(compacted.messages, &summary_message?/1)
+        refute_received {:anthropic_request, _}
+      end
+    end
+
+    test "overflow, cold or changed prefix, custom prompts, and tight windows use isolation" do
+      original = fork_state()
+
+      for variant <- [:overflow, :cold, :changed_message, :changed_tools, :custom, :tight] do
+        state =
+          if variant == :changed_message,
+            do: %{
+              original
+              | messages:
+                  List.update_at(original.messages, 1, &%{&1 | content: "changed" <> &1.content})
+            },
+            else: original
+
+        opts = fork_opts(original)
+
+        opts =
+          case variant do
+            :cold -> Keyword.put(opts, :usage_anchor, %{input_tokens: 16_000, sent_count: 0})
+            :changed_tools -> Keyword.put(opts, :tool_defs, [])
+            :custom -> Keyword.put(opts, :summary_system_prompt, "custom")
+            :tight -> Keyword.update!(opts, :usage_anchor, &Map.put(&1, :input_tokens, 29_000))
+            _ -> opts
+          end
+
+        if variant == :overflow,
+          do: Compactor.force_compact(state, opts),
+          else: Compactor.maybe_compact(state, opts)
+
+        assert_received {:summary_request, [%Message{}], [], config}
+        refute config[:cache_fork]
+        assert config.session_id == "main-session"
+        assert config.prompt_cache_key == false
+        refute_received {:summary_request, _, _, _}
+      end
+    end
+
+    test "fork errors, tool calls, or blank summaries retry once in isolated mode" do
+      for response <- [{:error, "prompt too long"}, :tool_call, {:ok, " "}] do
+        state = fork_state()
+        opts = fork_opts(state)
+        opts = Keyword.update!(opts, :provider_config, &Map.put(&1, :fork_response, response))
+        {:compacted, compacted} = Compactor.maybe_compact(state, opts)
+        assert_received {:summary_request, _, [_], %{cache_fork: true}}
+        assert_received {:summary_request, [%Message{}], [], %{prompt_cache_key: false}}
+        refute_received {:summary_request, _, _, _}
+        assert Enum.any?(compacted.messages, &summary_message?/1)
+      end
+    end
+
+    test "hard quota errors do not issue a second isolated request" do
+      state = fork_state()
+      opts = fork_opts(state)
+
+      opts =
+        Keyword.update!(
+          opts,
+          :provider_config,
+          &Map.put(&1, :fork_response, {:error, "HTTP 429: insufficient_quota"})
+        )
+
+      {:compacted, compacted} = Compactor.maybe_compact(state, opts)
+      assert_received {:summary_request, _, [_], %{cache_fork: true}}
+      refute_received {:summary_request, _, _, _}
+      refute Enum.any?(compacted.messages, &summary_message?/1)
+    end
+
+    test "forks do not sanitize reasoning or tool-result bodies in a matching prefix" do
+      state = fork_state()
+
+      call =
+        Message.assistant_blocks([
+          %{
+            type: "responses_reasoning",
+            item: %{type: "reasoning", encrypted_content: "opaque-cipher"}
+          },
+          %{type: "tool_use", id: "fork-read", name: "read", input: %{}}
+        ])
+
+      result =
+        Message.tool_results([
+          Message.tool_result_block("fork-read", String.duplicate("body", 2_000))
+        ])
+
+      messages = [hd(state.messages), call, result, List.last(state.messages)]
+      state = %{state | messages: messages}
+      {:compacted, _} = Compactor.maybe_compact(state, fork_opts(state))
+      assert_received {:summary_request, sent, [_], %{cache_fork: true}}
+      assert Enum.drop(sent, -1) == Enum.take(messages, 3)
+    end
+
+    test "removing recent images cannot resurrect old images in a fork prefix" do
+      state = fork_state()
+
+      image_result = fn id, images ->
+        Message.tool_results([
+          %{type: "tool_result", tool_use_id: id, content: "image", images: images}
+        ])
+      end
+
+      messages = [
+        hd(state.messages),
+        Enum.at(state.messages, 1),
+        image_result.("old", ["old-image"]),
+        Message.user("latest"),
+        image_result.("new", ["new-image-1", "new-image-2"])
+      ]
+
+      config = %{state.config | compaction: %{reserve_tokens: 15_000, keep_recent_tokens: 14_000}}
+      state = %{state | messages: messages, config: config}
+      {:compacted, _} = Compactor.maybe_compact(state, fork_opts(state))
+      assert_received {:summary_request, [%Message{}], [], config}
+      refute config[:cache_fork]
+      refute_received {:summary_request, _, _, _}
+    end
+  end
+
+  defp fork_state do
+    build_state(
+      [
+        Message.user("original"),
+        Message.assistant(String.duplicate("a", 900)),
+        Message.assistant(String.duplicate("b", 900)),
+        Message.user("latest")
+      ],
+      max_tokens: 30_000,
+      compaction: [reserve_tokens: 15_000, keep_recent_tokens: 20],
+      provider_config: %{test_pid: self(), summary_response: {:ok, summary_text("Fork")}}
+    )
+  end
+
+  defp fork_opts(state) do
+    config =
+      Map.merge(state.config.provider_config, %{
+        system_prompt: "identical main prompt",
+        session_id: "main-session",
+        prompt_cache_key: "main-cache",
+        provider_state: %{response_id: "main-response"},
+        previous_response_id: "main-response",
+        cache_fork_compaction: true
+      })
+
+    tools = [%{name: "read", description: "Read files", input_schema: %{type: "object"}}]
+
+    [
+      provider_config: config,
+      tool_defs: tools,
+      usage_anchor: %{
+        input_tokens: 16_000,
+        sent_count: length(state.messages),
+        cache_fork: Compactor.cache_fork_anchor(state.messages, tools, config)
+      }
+    ]
   end
 
   describe "maybe_compact/1" do

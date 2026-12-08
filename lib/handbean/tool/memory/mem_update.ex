@@ -15,8 +15,7 @@ defmodule Handbean.Tool.Memory.MemUpdate do
 
   @impl true
   def description do
-    "Correct an existing memory's content or kind. " <>
-      "Use when the user explicitly updates previously remembered information."
+    "Correct memory content/kind when the user explicitly updates remembered information."
   end
 
   @impl true
@@ -24,16 +23,16 @@ defmodule Handbean.Tool.Memory.MemUpdate do
     %{
       type: "object",
       properties: %{
-        id: %{type: "integer", description: "ID of the memory to update"},
+        id: %{type: "integer", description: "Memory ID"},
         content: %{type: "string", description: "Corrected memory content"},
         kind: %{
           type: "string",
-          description: "Corrected type: fact, pattern, preference, rule, or context"
+          description: "Corrected kind: fact, pattern, preference, rule, context"
         },
         sources: %{
           type: "array",
           maxItems: 10,
-          description: "Persisted conversation entry anchors supporting this correction",
+          description: "Correction's persisted entry anchors",
           items: Scope.citation_schema()
         }
       },

@@ -3,6 +3,94 @@ defmodule Handbean.Agent.Provider.RetryBudgetTest do
 
   alias Handbean.Agent.Provider.Retry
 
+  test "hard account quota overrides retryable strings and status maps" do
+    for phrase <- [
+          "Usage Limit Reached",
+          "INSUFFICIENT_QUOTA",
+          "exceeded your current quota",
+          "quota_exceeded",
+          "quota exceeded",
+          "Billing required",
+          "out of credits",
+          "insufficient credits",
+          "credit balance",
+          "insufficient_balance",
+          "spending limit",
+          "billing_hard_limit_reached"
+        ],
+        reason <- [
+          "HTTP 429: #{phrase}",
+          "RESOURCE_EXHAUSTED: #{phrase}",
+          %{status: 429, reason: phrase},
+          %{"status" => 429, "body" => %{"error" => %{"code" => phrase}}}
+        ] do
+      assert Retry.hard_quota_exhausted?(reason), inspect(reason)
+      refute Retry.retryable?(reason), inspect(reason)
+      assert Retry.should_retry_error?(reason, 0) == :exhausted
+    end
+  end
+
+  test "transient RPM TPM and resource quotas still retry" do
+    for reason <- [
+          "HTTP 429: RPM quota reached",
+          "HTTP 429: TPM quota reached",
+          "RESOURCE_EXHAUSTED: per minute quota",
+          "rate_limit_exceeded: retry later",
+          %{status: 429, reason: "quota per minute"},
+          %{"status" => 429, "reason" => "quota per minute"}
+        ] do
+      refute Retry.hard_quota_exhausted?(reason)
+      assert Retry.retryable?(reason)
+      assert {:retry, _} = Retry.should_retry_error?(reason, 0)
+    end
+  end
+
+  defmodule HardQuotaReq do
+    def post(_url, opts) do
+      send(opts[:test_notify], {:quota_request, opts[:retry]})
+
+      {:ok,
+       %{
+         status: 429,
+         body: %{"error" => %{"message" => "account unavailable", "code" => "insufficient_quota"}}
+       }}
+    end
+  end
+
+  test "public Turn and direct compatible calls never retry hard quota" do
+    provider_config = %{
+      api_key: "test",
+      base_url: "http://quota.test/v1",
+      req_module: HardQuotaReq,
+      req_options: [test_notify: self(), retry: :transient],
+      max_retries: 3,
+      retry_delay_base_ms: 1
+    }
+
+    assert {:error, _} =
+             Handbean.Agent.Provider.OpenAICompat.complete([], [], provider_config)
+
+    assert_receive {:quota_request, false}
+    refute_receive {:quota_request, _}, 20
+
+    config = %Handbean.Agent.Config{
+      provider: Handbean.Agent.Provider.OpenAICompat,
+      provider_config: provider_config,
+      model: "fake",
+      working_directory: File.cwd!(),
+      context: %{}
+    }
+
+    result =
+      config
+      |> Handbean.Agent.State.init("hard quota")
+      |> Handbean.Agent.Turn.run_loop(streaming: false)
+
+    assert result.status == :error
+    assert_receive {:quota_request, false}
+    refute_receive {:quota_request, _}, 20
+  end
+
   test "Retry-After seconds are not shortened by the cap and do not exceed remaining budget" do
     config = %{retry_delay_base_ms: 500, retry_delay_cap_ms: 30_000, jitter_ms: 0}
 
@@ -164,5 +252,148 @@ defmodule Handbean.Agent.Provider.RetryBudgetTest do
     ms = Retry.parse_retry_after(later)
     assert ms > 30_000
     assert ms < 50_000
+  end
+end
+
+defmodule Handbean.Agent.Provider.TitleRequestBudgetTest do
+  use Handbean.DataCase, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Handbean.ConversationTitleGenerator, as: Titles
+
+  defmodule WaitingTitleProvider do
+    def complete(_messages, [], config) do
+      send(config.notify_pid, {:title_request, config})
+
+      receive do
+        :finish -> {:error, :timeout}
+      end
+    end
+  end
+
+  test "title config disables supported reasoning and isolates chat state but keeps identity" do
+    config =
+      Titles.title_provider_config(
+        %{
+          api: :openai_responses,
+          model_meta: %{"reasoning" => true, "reasoningLevels" => ["none", "low", "high"]},
+          conversation_id: "conversation",
+          session_id: "old-session",
+          reasoning: %{effort: "high"},
+          include: ["reasoning.encrypted_content"],
+          provider_state: %{response_id: "old"},
+          previous_response_id: "old",
+          built_in_tools: [%{type: "web_search"}],
+          web_search: true,
+          x_search: true,
+          tool_choice: "required",
+          parallel_tool_calls: true,
+          use_previous_response_id: true,
+          prompt_cache_key: "old",
+          req_options: [
+            retry: :transient,
+            receive_timeout: 300_000,
+            connect_options: [timeout: 5]
+          ]
+        },
+        "current-conversation"
+      )
+
+    assert config.session_id == "current-conversation"
+    assert config.reasoning == %{effort: "none"}
+    assert config.max_tokens == 64
+    assert config.max_retries == 0
+    assert config.retry_count == 0
+    assert config.transport_attempts == 1
+    assert config.include == []
+    refute config.use_previous_response_id
+    refute config.prompt_cache_key
+    refute config.stream
+    assert config.req_options[:retry] == false
+    assert config.req_options[:receive_timeout] == 20_000
+    assert config.req_options[:connect_options] == [timeout: 5]
+
+    for key <- [
+          :conversation_id,
+          :provider_state,
+          :previous_response_id,
+          :built_in_tools,
+          :web_search,
+          :x_search,
+          :tool_choice,
+          :parallel_tool_calls
+        ] do
+      refute Map.has_key?(config, key)
+    end
+  end
+
+  test "reasoning-only models use minimal or low effort with a bounded output budget" do
+    for {api, levels, expected} <- [
+          {:openai_responses, ["low", "high"], %{reasoning: %{effort: "low"}}},
+          {:openai, ["minimal", "low"], %{reasoning_effort: "minimal"}}
+        ] do
+      config =
+        Titles.title_provider_config(%{
+          api: api,
+          conversation_id: "conversation",
+          model_meta: %{"reasoning" => true, "reasoningLevels" => levels}
+        })
+
+      assert Map.take(config, Map.keys(expected)) == expected
+      assert config.max_tokens == 256
+      assert config.session_id == "conversation"
+      assert config.include == []
+    end
+  end
+
+  test "timeout stabilizes a provisional summary, logs once, and cannot trigger again" do
+    {:ok, conversation} = Handbean.ConversationStore.create_free()
+    id = conversation["id"]
+    message = "Investigate a network timeout in Phoenix"
+    assert {:ok, summary} = Titles.publish_provisional(id, message)
+    assert {:ok, %{"title_source" => "fallback"}} = Handbean.ConversationStore.get_meta(id)
+
+    config =
+      Titles.title_provider_config(
+        %{
+          provider_module: WaitingTitleProvider,
+          notify_pid: self(),
+          title_timeout_ms: 20
+        },
+        id
+      )
+
+    previous_level = Logger.level()
+    Logger.configure(level: :info)
+
+    log =
+      try do
+        capture_log([level: :info], fn -> Titles.do_generate(id, message, config) end)
+      after
+        Logger.configure(level: previous_level)
+      end
+
+    assert_receive {:title_request, request_config}
+    assert request_config.session_id == id
+    refute_receive {:title_request, _}, 30
+    assert length(Regex.scan(~r/\[TitleGenerator\]/, log)) == 1
+    assert log =~ "Using message summary"
+
+    assert {:ok, %{"title" => ^summary, "title_source" => "auto"}} =
+             Handbean.ConversationStore.get_meta(id)
+
+    assert Titles.maybe_generate(id, message, Map.put(config, :api_key, "test")) == :skip
+    assert HandbeanWeb.WorkspaceLive.ConversationState.AutoTitle.titled?(summary, "auto")
+  end
+
+  test "failed generation does not overwrite a manual title" do
+    {:ok, conversation} = Handbean.ConversationStore.create_free(title: "My chosen title")
+    id = conversation["id"]
+    config = %{provider_module: WaitingTitleProvider, notify_pid: self(), title_timeout_ms: 10}
+    capture_log(fn -> Titles.do_generate(id, "different summary", config) end)
+
+    assert {:ok, %{"title" => "My chosen title", "title_source" => "manual"}} =
+             Handbean.ConversationStore.get_meta(id)
   end
 end

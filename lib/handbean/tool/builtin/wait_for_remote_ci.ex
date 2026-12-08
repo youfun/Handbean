@@ -18,7 +18,7 @@ defmodule Handbean.Tool.Builtin.WaitForRemoteCI do
   @impl true
   def description do
     """
-    Wait across runs for one exact GitHub Actions workflow_run completion, then start a new run in this conversation to perform the saved continuation request. This is not a long-lived Bash job and does not keep the current Runner alive. Register only after obtaining the exact numeric repository, workflow, run, attempt, and head SHA identities. The webhook secret is host configuration and is never returned. list/get are read-only; cancel wins only before an authenticated completion fact. A completion received after cancellation cannot wake the conversation.
+    On one exact GitHub Actions workflow_run completion, start a new run here with the saved instruction. Durable wait, not a Bash job; does not keep Runner alive. Register only with exact repository/workflow/run numeric IDs, attempt and head SHA. Host webhook secret is never returned. list/get: read-only. Cancel only before authenticated completion; later completion cannot wake a cancelled wait.
     """
   end
 
@@ -44,8 +44,7 @@ defmodule Handbean.Tool.Builtin.WaitForRemoteCI do
         instruction: %{
           type: "string",
           maxLength: 4_000,
-          description:
-            "Concrete analysis or follow-up to perform in a new run after this exact CI run completes."
+          description: "Concrete continuation for a new run after this CI run completes"
         }
       }
     }

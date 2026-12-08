@@ -15,9 +15,8 @@ defmodule Handbean.Tool.Builtin.ListModels do
 
   @impl true
   def description do
-    "Search workspace-allowed models when create_conversation or task needs an explicit model. " <>
-      "Omit workspace for the current workspace. An exact different workspace id requires boundary approval. " <>
-      "Results include supported and default reasoning levels, are bounded and paginated, and expose no provider credentials."
+    "Find allowed models for task/create_conversation: paginated IDs and supported/default reasoning levels, no credentials. " <>
+      "Omit workspace for current; cross-workspace needs boundary approval."
   end
 
   @impl true
@@ -30,12 +29,12 @@ defmodule Handbean.Tool.Builtin.ListModels do
           type: "string",
           maxLength: 256,
           description:
-            "Optional exact registered workspace id. Cross-workspace catalog access requires approval unless the run is yolo."
+            "Exact registered workspace id; cross-workspace needs approval unless yolo."
         },
         query: %{
           type: "string",
           maxLength: 200,
-          description: "Optional case-insensitive model id or name search"
+          description: "Case-insensitive model id/name search"
         },
         offset: %{type: "integer", minimum: 0},
         limit: %{type: "integer", minimum: 1, maximum: @max_limit}

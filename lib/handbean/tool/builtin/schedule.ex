@@ -21,13 +21,9 @@ defmodule Handbean.Tool.Builtin.Schedule do
   @impl true
   def description do
     """
-    Manage schedules on the current conversation. The user says when and what in ordinary language. Turn that into a rule. There is no default frequency. Do not ask them to fill weekday numbers, cron, or a form.
-
-    create and update need an explicit rule, the saved instruction, and an IANA time zone. Use the conversation time zone when they did not name one. Weekdays are 1=Monday through 7=Sunday. weekly is {kind, weekdays, times}. interval is {kind, every_minutes} with every_minutes >= 1 and keeps repeating. A single future check is once: {kind, in_minutes} or {kind, at} as a local YYYY-MM-DDTHH:MM. once runs one time and then stops. Do not store a one-shot check as interval. Put the concrete target in the instruction. Saving does not run the task. run_now does not move the next planned time.
-
-    After create or update succeeds, reply in this chat in plain language: time zone, frequency, clock time, that each run is delivered in this chat, and the next local time from next_runs. Say they can change the frequency, time, or language by telling you. Do not dump the raw rule.
-
-    A scheduled run cannot create, update, pause, resume, or delete a schedule.
+    Manage schedules here. Translate user timing to a rule; no default frequency or user-filled cron/forms. create/update: rule, instruction with concrete target, IANA time_zone (default conversation zone). Weekdays: 1=Monday..7=Sunday. One-shot: once, never interval. Saving does not execute; run_now preserves next planned time.
+    After create/update confirm zone, frequency, clock time, delivery here and next local time from next_runs in plain language, not raw rules. Say frequency/time/language can be changed by asking.
+    Scheduled runs cannot create, update, pause, resume or delete schedules.
     """
   end
 
@@ -45,7 +41,7 @@ defmodule Handbean.Tool.Builtin.Schedule do
         rule: %{
           type: "object",
           description:
-            "weekly: {kind, weekdays, times}. interval: {kind, every_minutes} with every_minutes >= 1. once: {kind, in_minutes} or {kind, at} as local YYYY-MM-DDTHH:MM. once does not repeat."
+            "weekly: {kind, weekdays, times}; interval: {kind, every_minutes} (>=1), repeats; once: {kind, in_minutes} or {kind, at} (local YYYY-MM-DDTHH:MM), nonrepeating."
         },
         time_zone: %{
           type: "string",

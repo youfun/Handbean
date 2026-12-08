@@ -6,6 +6,59 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
   alias Handbean.Memory.MemoryStore
 
   describe "scoped memory projection" do
+    test "historical runtime bindings suppress recalled IDs and exact text but retain new facts" do
+      {:ok, known} = learn_scoped("cache marker known fact", :fact, workspace_id: "dedup")
+      {:ok, duplicate} = learn_scoped("cache marker duplicate text", :fact, workspace_id: "dedup")
+      {:ok, fresh} = learn_scoped("cache marker fresh fact", :fact, workspace_id: "dedup")
+      state = build_state("cache marker", workspace_id: "dedup")
+
+      history = %Message{
+        role: :user,
+        content: "earlier",
+        runtime_context: %{
+          "text" => "previous context",
+          "memory_ids" => [to_string(known.id)],
+          "memory_texts" => [duplicate.content]
+        }
+      }
+
+      state = %{state | messages: [history | state.messages]}
+      projected = MemoryProjection.call(:session_start, state)
+      assert projected.runtime_context.relevant_memory_ids == [to_string(fresh.id)]
+      assert projected.runtime_context.relevant_memory =~ fresh.content
+      refute projected.runtime_context.relevant_memory =~ known.content
+      refute projected.runtime_context.relevant_memory =~ duplicate.content
+    end
+
+    test "reinforcement does not reorder the selected persistent rules" do
+      {:ok, first} =
+        learn_scoped("First persistent rule", :rule,
+          workspace_id: "stable-workspace",
+          short_term: false
+        )
+
+      {:ok, second} =
+        learn_scoped("Second persistent rule", :rule,
+          workspace_id: "stable-workspace",
+          short_term: false
+        )
+
+      state = build_state("Unrelated task", workspace_id: "stable-workspace")
+      before = MemoryProjection.call(:session_start, state)
+
+      for id <- [first.id, second.id, first.id] do
+        assert {:ok, _} =
+                 MemoryStore.reinforce(id,
+                   workspace_id: "stable-workspace",
+                   memory_scope: :workspace,
+                   privacy_mode: :standard
+                 )
+
+        assert MemoryProjection.call(:session_start, state).config.system_prompt ==
+                 before.config.system_prompt
+      end
+    end
+
     test "injects long-term rules without a keyword match" do
       {:ok, _} =
         learn_scoped("Always run the focused test before editing unrelated files", :rule,
@@ -39,9 +92,10 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
         |> build_state(workspace_id: "useful-workspace")
         |> then(&MemoryProjection.call(:session_start, &1))
 
-      assert result.config.system_prompt =~ "### Relevant Memory"
-      assert result.config.system_prompt =~ "mise exec -- mix test"
-      refute result.config.system_prompt =~ "Deployment region"
+      assert result.config.system_prompt == "Base system prompt"
+      assert result.runtime_context.relevant_memory =~ "### Relevant Memory"
+      assert result.runtime_context.relevant_memory =~ "mise exec -- mix test"
+      refute result.runtime_context.relevant_memory =~ "Deployment region"
     end
 
     test "automatic recall tolerates instruction text after a relevant question" do
@@ -56,8 +110,8 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
         |> build_state(workspace_id: "useful-workspace")
         |> then(&MemoryProjection.call(:session_start, &1))
 
-      assert result.config.system_prompt =~ "### Relevant Memory"
-      assert result.config.system_prompt =~ "测试数字是8427"
+      assert result.runtime_context.relevant_memory =~ "### Relevant Memory"
+      assert result.runtime_context.relevant_memory =~ "测试数字是8427"
     end
 
     test "automatic recall keeps the question at the tail of a long prompt" do
@@ -75,7 +129,7 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
         |> build_state(workspace_id: "useful-workspace")
         |> then(&MemoryProjection.call(:session_start, &1))
 
-      assert result.config.system_prompt =~ "Run tests with mise exec mix test"
+      assert result.runtime_context.relevant_memory =~ "Run tests with mise exec mix test"
     end
 
     test "automatic recall bounds oversized relevant memory content" do
@@ -92,10 +146,10 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
         |> build_state(workspace_id: "useful-workspace")
         |> then(&MemoryProjection.call(:session_start, &1))
 
-      assert result.config.system_prompt =~ "Relevant budget anchor"
-      assert result.config.system_prompt =~ "… [truncated]"
-      refute result.config.system_prompt =~ "UNBOUNDED_TAIL"
-      assert String.length(result.config.system_prompt) < 3_000
+      assert result.runtime_context.relevant_memory =~ "Relevant budget anchor"
+      assert result.runtime_context.relevant_memory =~ "… [truncated]"
+      refute result.runtime_context.relevant_memory =~ "UNBOUNDED_TAIL"
+      assert String.length(result.runtime_context.relevant_memory) < 3_000
     end
 
     test "query recall keeps short-term preferences discoverable" do
@@ -110,8 +164,8 @@ defmodule Handbean.Memory.MemoryUsefulnessTest do
         |> build_state(workspace_id: "useful-workspace")
         |> then(&MemoryProjection.call(:session_start, &1))
 
-      assert result.config.system_prompt =~ "### Relevant Memory"
-      assert result.config.system_prompt =~ "British spelling"
+      assert result.runtime_context.relevant_memory =~ "### Relevant Memory"
+      assert result.runtime_context.relevant_memory =~ "British spelling"
       refute result.config.system_prompt =~ "### Persistent Rules & Preferences"
     end
 

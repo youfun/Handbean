@@ -13,8 +13,7 @@ defmodule Handbean.Tool.Memory.MemForget do
 
   @impl true
   def description do
-    "Forget a memory that the user explicitly asks to remove. " <>
-      "The memory must be accessible in the current scope."
+    "Delete accessible in-scope memory only on explicit user request."
   end
 
   @impl true
@@ -22,7 +21,7 @@ defmodule Handbean.Tool.Memory.MemForget do
     %{
       type: "object",
       properties: %{
-        id: %{type: "integer", description: "ID of the memory to forget"}
+        id: %{type: "integer", description: "Memory ID"}
       },
       required: ["id"]
     }

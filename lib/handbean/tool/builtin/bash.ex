@@ -21,22 +21,13 @@ defmodule Handbean.Tool.Builtin.Bash do
 
   @impl true
   def description do
-    "Execute a bash command in the current working directory. " <>
-      "Returns stdout and stderr. Use Unix-style commands and forward-slash paths " <>
-      "(ls, cat, grep, find, rm, ./scripts/test.sh) even on Windows — " <>
-      "this tool always runs in a bash environment. " <>
-      "Supports timeout control and working directory override. " <>
+    "Run bash; returns stdout/stderr. Use Unix commands and forward-slash paths even on Windows. " <>
       sandbox_description() <>
-      "Commands that name sensitive credential paths are " <>
-      "rejected before execution; yolo and unsandboxed=true do not bypass that, and the " <>
-      "precheck is not a complete shell parser. " <>
+      "Credential-path commands are rejected even in yolo/unsandboxed mode; this precheck is not a full shell parser. " <>
       job_description() <>
-      "if it is still running, pass the returned cursor to job_status. For a CLI that reads " <>
-      "stdin, start with job=true and use job_write on that same job_id to send input and wait " <>
-      "for output. Jobs use pipes, not a PTY. Do not launch another Bash " <>
-      "sleep command just to wait for it. Query job_status until finished before ending this run: " <>
-      "run completion cancels unfinished jobs. Not a detached dev server; descendants that escape " <>
-      "the process group are not contained."
+      "If running, poll job_status with the returned cursor, not bash sleep. For stdin use job=true, " <>
+      "then job_write with the same job_id. Pipes, not a PTY. Finish jobs before ending the run: " <>
+      "run end cancels unfinished jobs. Not a detached server; escaped process-group descendants are not contained."
   end
 
   @impl true
@@ -60,9 +51,7 @@ defmodule Handbean.Tool.Builtin.Bash do
         command: %{
           type: "string",
           description:
-            "Bash command to execute. Use Unix-style commands with forward-slash paths " <>
-              "(e.g. ls, cat, grep, find). Do not prefix with cd — this tool sets the " <>
-              "working directory automatically."
+            "Bash command. Use Unix commands/forward slashes; set cwd instead of prefixing cd."
         },
         timeout: %{type: "integer", description: "Timeout in seconds", default: 120},
         job: %{type: "boolean", default: false, description: "Explicit run-scoped job mode"},
@@ -71,27 +60,21 @@ defmodule Handbean.Tool.Builtin.Bash do
           minimum: 1,
           maximum: 5_000,
           default: 1_000,
-          description:
-            "Job response wait, capped at 5000ms and half the tool timeout. Must be positive for launch."
+          description: "Launch wait: positive, capped at 5s and half the tool timeout."
         },
         cwd: %{
           type: "string",
           description:
-            "Optional working directory override. Use a subdirectory inside the current workspace; " <>
-              "an external directory requires per-call approval unless the run is yolo."
+            "Workspace subdirectory override; external directories need per-call approval unless yolo."
         },
         unsandboxed: %{
           type: "boolean",
           default: false,
           description:
             if Handbean.Platform.ProcessSandbox.os_enforced?() and Handbean.Host.shell_jobs?() do
-              "Run outside the OS sandbox. Yolo runs are already unsandboxed; in other modes, " <>
-                "use only after the sandbox denied a needed write and obtain approval. " <>
-                "Does not permit sensitive credential paths."
+              "Outside OS sandbox: only after a needed write is denied, with approval. Yolo is already unsandboxed. Credential paths remain forbidden."
             else
-              "This platform has no OS sandbox; bash already uses the unsandboxed approval gate. " <>
-                "You can omit this flag. Requires approval unless the run is in yolo mode. " <>
-                "Does not permit sensitive credential paths."
+              "No OS sandbox; omit this flag. Bash requires approval unless yolo. Credential paths remain forbidden."
             end
         }
       },
@@ -324,15 +307,12 @@ defmodule Handbean.Tool.Builtin.Bash do
 
   defp sandbox_description do
     if Handbean.Platform.ProcessSandbox.os_enforced?() do
-      "Runs inside an OS sandbox (Linux Bubblewrap, macOS Seatbelt): the host filesystem " <>
-        "is readable, writes are allowed only in the workspace and $TMPDIR, network is not " <>
-        "restricted. Writes elsewhere fail with 'Operation not permitted' or 'Read-only file " <>
-        "system'. Only after such a sandbox denial, retry with unsandboxed=true; that asks " <>
-        "for approval unless the run is in yolo mode. "
+      "OS sandbox (Bubblewrap/Seatbelt): host files readable, writes limited to workspace/$TMPDIR, network unrestricted. " <>
+        "Only after a needed write fails with 'Operation not permitted' or 'Read-only file system', " <>
+        "retry unsandboxed=true with approval unless yolo. "
     else
-      "This platform has no OS sandbox. Bash is not workspace-confined; every command uses " <>
-        "the unsandboxed approval gate (yolo auto-approves). Do not retry after a sandbox " <>
-        "write denial — there is none. You can omit unsandboxed=true. "
+      "No OS sandbox or workspace confinement: every command needs approval unless yolo. " <>
+        "Omit unsandboxed=true; there is no sandbox write denial to retry. "
     end
   end
 

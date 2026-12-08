@@ -295,6 +295,7 @@ defmodule Handbean.Agent.Turn.ProviderInvocation do
 
     provider_config
     |> maybe_put(:conversation_id, context[:conversation_id])
+    |> maybe_put(:session_id, context[:session_id] || context[:conversation_id])
     |> maybe_put(:run_id, context[:run_id])
   end
 

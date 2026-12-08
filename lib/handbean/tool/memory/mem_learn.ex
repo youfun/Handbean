@@ -15,8 +15,7 @@ defmodule Handbean.Tool.Memory.MemLearn do
 
   @impl true
   def description do
-    "Learn and remember new information. " <>
-      "Memory starts as short-term (24h expiry) and becomes long-term when reinforced."
+    "Store new knowledge: short-term (24h expiry) until reinforced to long-term."
   end
 
   @impl true
@@ -24,13 +23,13 @@ defmodule Handbean.Tool.Memory.MemLearn do
     %{
       type: "object",
       properties: %{
-        content: %{type: "string", description: "The fact, pattern, or preference to remember"},
-        kind: %{type: "string", description: "Type: fact, pattern, preference, rule, or context"},
-        short_term: %{type: "boolean", description: "Store as short-term memory?", default: true},
+        content: %{type: "string", description: "Knowledge to remember"},
+        kind: %{type: "string", description: "fact, pattern, preference, rule, context"},
+        short_term: %{type: "boolean", description: "Short-term storage", default: true},
         sources: %{
           type: "array",
           maxItems: 10,
-          description: "Persisted conversation entry anchors that support this memory",
+          description: "Supporting persisted entry anchors",
           items: Scope.citation_schema()
         }
       },

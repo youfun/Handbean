@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.ReplyToParentConversation do
     module: Handbean.Conversations.Collaboration,
     action: :reply,
     description:
-      "Explicitly message this conversation's recorded creator. This convenience target does not override the request source and is not an automatic completion route. Inherits the current run's handoff_id when present; pass an existing handoff_id for another exchange. purpose follows send_conversation_message: only request expects a report, only result fulfills consumed requests, and reverse questions or answers must set it explicitly. Use send_conversation_message for every other target.",
+      "Message recorded creator, not an override of request source/automatic completion route. Inherits this run's handoff_id; pass an existing ID for another exchange. Explicit purpose for reverse questions/answers. Other targets: send_conversation_message.",
     schema: %{
       type: "object",
       additionalProperties: false,
@@ -19,7 +19,7 @@ defmodule Handbean.Tool.Builtin.ReplyToParentConversation do
           type: "string",
           enum: ["request", "progress", "result", "notification"],
           description:
-            "request expects a terminal report; result fulfills matching requests already consumed by this run; progress and notification do neither."
+            "Only request expects a terminal report; only result fulfills matching requests consumed by this run; progress/notification do neither."
         }
       }
     }

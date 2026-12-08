@@ -6,7 +6,7 @@ defmodule Handbean.Tool.Builtin.ListConversations do
     module: Handbean.Conversations,
     action: :list,
     description:
-      "List recent durable conversations in the current workspace, excluding internal tasks. Returns persistent summaries only, not runtime state or transcript bodies. Cursors expire on snapshot changes; restart the listing.",
+      "List recent durable conversations here, excluding internal tasks. Persistent summaries, not runtime state/transcripts. Restart on snapshot change (cursor expires).",
     schema: %{
       type: "object",
       additionalProperties: false,

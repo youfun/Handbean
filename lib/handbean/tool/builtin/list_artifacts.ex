@@ -5,15 +5,14 @@ defmodule Handbean.Tool.Builtin.ListArtifacts do
     module: Handbean.Artifacts.Tool,
     action: :list,
     description:
-      "List durable Markdown artifacts in this conversation or an authorized project conversation. Follow next_offset while truncated is true.",
+      "List durable Markdown here/in an authorized project conversation; follow next_offset while truncated.",
     schema: %{
       type: "object",
       additionalProperties: false,
       properties: %{
         conversation: %{
           type: "string",
-          description:
-            "Exact conversation id; omit for the current conversation. Cross-workspace access requires approval."
+          description: "Exact id; omit for current. Cross-workspace needs approval."
         },
         offset: %{type: "integer", minimum: 0, description: "Continue from next_offset."}
       }

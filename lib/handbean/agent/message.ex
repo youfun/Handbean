@@ -13,6 +13,7 @@ defmodule Handbean.Agent.Message do
     :usage,
     :id,
     :name,
+    :runtime_context,
     :transcript_provenance
   ]
 
@@ -28,6 +29,7 @@ defmodule Handbean.Agent.Message do
           usage: map() | nil,
           id: String.t() | nil,
           name: String.t() | nil,
+          runtime_context: map() | nil,
           transcript_provenance: %{optional(:content_sha256) => String.t()} | nil
         }
 

@@ -155,7 +155,7 @@ defmodule Handbean.E2E.MemoryRecallTest do
     }
 
     result = MemoryProjection.call(:session_start, state)
-    result.config.system_prompt =~ @learned
+    (result.runtime_context[:relevant_memory] || "") =~ @learned
   end
 
   defp recall_output(entries, query) do

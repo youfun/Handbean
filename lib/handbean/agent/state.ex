@@ -34,6 +34,7 @@ defmodule Handbean.Agent.State do
     :model_context,
     :context_base_count,
     :usage_anchor,
+    runtime_context: %{},
     config_revision: 0,
     context_edited: false,
     context_generation: 0
@@ -73,6 +74,7 @@ defmodule Handbean.Agent.State do
           model_context: [Message.t()] | nil,
           context_base_count: non_neg_integer(),
           usage_anchor: map() | nil,
+          runtime_context: map(),
           config_revision: non_neg_integer(),
           context_edited: boolean(),
           context_generation: non_neg_integer()

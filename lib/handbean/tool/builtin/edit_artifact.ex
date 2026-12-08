@@ -7,7 +7,7 @@ defmodule Handbean.Tool.Builtin.EditArtifact do
   @impl true
   def description,
     do:
-      "Replace exactly one nonempty, uniquely matching string in a current-conversation Markdown artifact. Read first; provide the current revision and read and merge on conflict."
+      "Edit this conversation's Markdown artifact: one nonempty unique match. Read first for current revision; on conflict re-read/merge."
 
   @impl true
   def input_schema do

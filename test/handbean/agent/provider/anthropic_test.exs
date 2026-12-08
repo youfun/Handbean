@@ -9,6 +9,16 @@ defmodule Handbean.Agent.Provider.AnthropicTest do
     :ok
   end
 
+  test "final tool selection keeps declarations but forbids tool use" do
+    config = Map.put(config_that_captures_request(), :tool_choice, "none")
+    tool = %{name: "read", description: "Read a file", input_schema: %{type: "object"}}
+    Anthropic.complete([Message.user("Finish")], [tool], config)
+    assert_received {:request_body, body}
+    decoded = Handbean.JSON.decode!(body)
+    assert decoded["tool_choice"] == %{"type" => "none"}
+    assert [%{"name" => "read"}] = decoded["tools"]
+  end
+
   test "stream preserves a safe callback exception with its original stack" do
     config =
       config_with_sse_stream([

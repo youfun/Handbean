@@ -10,6 +10,7 @@ defmodule Handbean.Agent.Middleware.MemoryProjection do
   @behaviour Handbean.Agent.Middleware
 
   alias Handbean.Agent.{Message, State}
+  alias Handbean.Agent.Turn.RuntimeContext
   alias Handbean.Memory.MemoryStore
 
   @max_persistent_memories 8
@@ -23,10 +24,19 @@ defmodule Handbean.Agent.Middleware.MemoryProjection do
     {persistent, persistent_ids} = persistent_memories(state)
     relevant = relevant_memories(state, persistent_ids)
 
-    case build_section(persistent, relevant) do
-      nil -> state
-      section -> %{state | config: inject_into_system_prompt(state.config, section)}
-    end
+    config =
+      case build_section(persistent) do
+        nil -> state.config
+        section -> inject_into_system_prompt(state.config, section)
+      end
+
+    runtime_context =
+      state.runtime_context
+      |> Map.put(:relevant_memory, memory_group("Relevant Memory", relevant))
+      |> Map.put(:relevant_memory_ids, Enum.map(relevant, &to_string(&1.id)))
+      |> Map.put(:relevant_memory_texts, Enum.map(relevant, & &1.content))
+
+    %{state | config: config, runtime_context: runtime_context}
   end
 
   def call(:session_start, %State{} = state), do: state
@@ -46,23 +56,32 @@ defmodule Handbean.Agent.Middleware.MemoryProjection do
       |> Enum.flat_map(fn kind -> MemoryStore.list_engrams(Keyword.put(opts, :kind, kind)) end)
       |> Enum.sort_by(&persistent_sort_key/1)
       |> take_with_budget(@max_persistent_memories, @max_persistent_chars)
+      |> Enum.sort_by(&persistent_display_key/1)
 
     {memories, MapSet.new(memories, & &1.id)}
   end
 
   defp relevant_memories(%State{} = state, persistent_ids) do
+    {seen_ids, seen_texts} = RuntimeContext.injected_memories(state.messages)
+
     case latest_user_text(state) do
       query when is_binary(query) and query != "" ->
         query
         |> MemoryStore.recall(
           Keyword.merge(scope_opts(state),
-            limit: @max_relevant_memories + MapSet.size(persistent_ids),
+            limit:
+              @max_relevant_memories + MapSet.size(persistent_ids) + MapSet.size(seen_ids) +
+                MapSet.size(seen_texts),
             match_percent: 20,
             max_required_matches: 3,
             token_window: :head_tail
           )
         )
         |> Enum.reject(&MapSet.member?(persistent_ids, &1.id))
+        |> Enum.reject(fn memory ->
+          MapSet.member?(seen_ids, to_string(memory.id)) or
+            MapSet.member?(seen_texts, memory.content)
+        end)
         |> take_with_budget(@max_relevant_memories, @max_relevant_chars)
 
       _ ->
@@ -70,17 +89,11 @@ defmodule Handbean.Agent.Middleware.MemoryProjection do
     end
   end
 
-  defp build_section([], []), do: nil
+  defp build_section([]), do: nil
 
-  defp build_section(persistent, relevant) do
-    parts =
-      [
-        memory_group("Persistent Rules & Preferences", persistent),
-        memory_group("Relevant Memory", relevant)
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    "\n\n## Memory Context\n\n" <> Enum.join(parts, "\n\n") <> "\n"
+  defp build_section(persistent) do
+    "\n\n## Memory Context\n\n" <>
+      memory_group("Persistent Rules & Preferences", persistent) <> "\n"
   end
 
   defp memory_group(_title, []), do: nil
@@ -132,6 +145,12 @@ defmodule Handbean.Agent.Middleware.MemoryProjection do
     kind_rank = if memory.kind == :rule, do: 0, else: 1
 
     {scope_rank, kind_rank, -(memory.reinforced_count || 0), updated_desc(memory)}
+  end
+
+  defp persistent_display_key(memory) do
+    scope_rank = if metadata_value(memory, "scope") == "workspace", do: 0, else: 1
+    kind_rank = if memory.kind == :rule, do: 0, else: 1
+    {scope_rank, kind_rank, to_string(memory.id)}
   end
 
   defp updated_desc(%{updated_at: %DateTime{} = updated_at}),

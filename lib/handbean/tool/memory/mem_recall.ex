@@ -14,9 +14,7 @@ defmodule Handbean.Tool.Memory.MemRecall do
 
   @impl true
   def description do
-    "Search your memory for relevant facts, patterns, and preferences. " <>
-      "Keyword queries work best: pass distinctive words rather than a full sentence. " <>
-      "Use before making assumptions about the user or project."
+    "Search memory before assuming user/project facts; use distinctive keywords, not sentences."
   end
 
   @impl true
@@ -26,8 +24,7 @@ defmodule Handbean.Tool.Memory.MemRecall do
       properties: %{
         query: %{
           type: "string",
-          description:
-            "Keywords to search for. Distinctive words work better than a full sentence."
+          description: "Distinctive keywords"
         },
         limit: %{type: "integer", description: "Max results", default: 10}
       },

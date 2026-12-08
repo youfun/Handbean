@@ -6,20 +6,15 @@ defmodule Handbean.Tool.Builtin.JobStatus do
   def name, do: "job_status"
   @impl true
   def description do
-    "Query a Bash or BEAM job's state and bounded incremental output using its byte cursor. " <>
-      "Pass the returned cursor to the next query. A query returns early when new decodable output " <>
-      "or a terminal state arrives; a new steering message also ends the wait without stopping " <>
-      "the job (yielded_for: user_message). Respond to the user, then continue the original work " <>
-      "unless they changed it. Otherwise it waits up to wait_ms. Omit job_id to recover the " <>
-      "most recent 32 handles in this conversation/workspace. Wait is capped at 30s and half the " <>
-      "tool timeout. Empty output does not establish a stall; use state, elapsed_ms, output_idle_ms, " <>
-      "and remaining_ms together. For a Bash job that needs stdin, use job_write with the same " <>
-      "job_id and cursor. last_input records the last accepted input call; do not resend " <>
-      "uncertain input with a new call ID. Prefer longer waits for quiet work. " <>
-      "Do not launch a Bash sleep command just to wait for another job. " <>
-      "Query completion before ending the run; unfinished jobs are cancelled at run end. Later runs " <>
-      "can inspect retained results, not resume execution. cancelling with cleanup_error means " <>
-      "termination is not yet confirmed."
+    "Query Bash/BEAM job state and bounded output; reuse the returned byte cursor. Omit job_id " <>
+      "to recover this conversation/workspace's latest 32 handles. Wait up to wait_ms (max 30s/half " <>
+      "tool timeout); yields on decodable output, terminal state or steering message " <>
+      "(yielded_for:user_message, job continues). Answer steering, then continue unless redirected. " <>
+      "Empty output alone is not a stall: inspect state, elapsed_ms, output_idle_ms, remaining_ms. " <>
+      "For stdin use job_write with the same job_id/cursor; inspect last_input before retrying " <>
+      "uncertain input, never with a new call ID. Use longer waits for quiet work, not bash sleep. " <>
+      "Confirm completion before run end, which cancels unfinished jobs. Later runs can inspect " <>
+      "retained results, not resume. cancelling with cleanup_error is unconfirmed termination."
   end
 
   @impl true

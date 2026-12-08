@@ -70,6 +70,7 @@ defmodule Handbean.Agent.Provider.OpenAITestSupport do
       Req.Test.stub(owner, fn conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test_pid, {:request_body, body})
+        send(test_pid, {:request_headers, conn.req_headers})
 
         Plug.Conn.send_resp(
           conn,

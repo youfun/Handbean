@@ -76,8 +76,8 @@ defmodule Handbean.Agent.TurnTest do
     @behaviour Handbean.Agent.Provider
 
     @impl true
-    def complete(_messages, tools, config) do
-      send(config.notify, {:final_turn_request, tools, config.system_prompt})
+    def complete(messages, tools, config) do
+      send(config.notify, {:final_turn_request, tools, config, messages})
 
       {:ok,
        %{
@@ -142,7 +142,7 @@ defmodule Handbean.Agent.TurnTest do
       provider: SensitiveInputProvider,
       provider_config: %{},
       model: "fake",
-      max_turns: 1
+      max_turns: 2
     }
 
     owner = self()
@@ -788,9 +788,10 @@ defmodule Handbean.Agent.TurnTest do
 
       result = Turn.run_loop(State.init(config, "finish"), [])
 
-      assert_receive {:final_turn_request, tools, system_prompt}
+      assert_receive {:final_turn_request, tools, provider_config, messages}
       assert tools != []
-      refute system_prompt =~ "final agent step"
+      assert provider_config.system_prompt == "base prompt"
+      assert messages == [Handbean.Agent.Message.user("finish")]
       assert result.status == :completed
     end
 
@@ -822,11 +823,84 @@ defmodule Handbean.Agent.TurnTest do
 
       result = Turn.run_loop(State.init(config, "finish"), [])
 
-      assert_receive {:final_turn_request, [], system_prompt}
-      assert system_prompt =~ "base prompt"
-      assert system_prompt =~ "final agent step"
-      assert system_prompt =~ "Do not call tools"
+      assert_receive {:final_turn_request, tools, provider_config, messages}
+      assert tools != []
+      assert provider_config.system_prompt == "base prompt"
+      assert provider_config.tool_choice == "none"
+      assert List.last(messages).content =~ "final agent step"
+      assert result.messages |> hd() |> Map.fetch!(:content) == "finish"
+
+      refute Enum.any?(
+               result.messages,
+               &String.contains?(Handbean.Agent.Message.text(&1), "final agent step")
+             )
+
       assert result.status == :completed
+    end
+
+    test "final tool requests are paired with unexecuted results without approval or success" do
+      config = %Config{
+        provider: FakeProvider,
+        model: "fake",
+        max_turns: 1,
+        provider_config: %{scenario: :tool_use_chain}
+      }
+
+      {:ok, events} = Agent.start_link(fn -> [] end)
+
+      result =
+        Turn.run_loop(State.init(config, "finish"),
+          on_event: fn event -> Agent.update(events, &(&1 ++ [event])) end
+        )
+
+      assert result.status == :max_turns
+      assert result.turn == 1
+      assert result.usage.input_tokens > 0
+      assert [%{is_error: true, content: text}] = List.last(result.messages).content
+      assert text =~ "not executed"
+
+      refute Enum.any?(Agent.get(events, & &1), fn {kind, _} ->
+               kind in [:tool_start, :tool_end, :tool_approval_requested]
+             end)
+    end
+
+    test "runtime handoff context preserves multimodal input and binds outside visible content" do
+      alias Handbean.Agent.Message
+
+      :ok = Ecto.Adapters.SQL.Sandbox.checkout(Handbean.Repo)
+
+      config = %Config{
+        provider: FakeProvider,
+        model: "fake",
+        system_prompt: "static",
+        context: %{
+          conversation_id: "child",
+          origin_conversation_id: "parent",
+          handoff_id: "handoff"
+        },
+        provider_config: %{scenario: :simple_answer, notify: self()}
+      }
+
+      input = %Message{
+        role: :user,
+        content: [%{type: "text", text: "inspect"}, Message.image("image/png", "AA==")]
+      }
+
+      state = State.init(config, [Message.user("old"), Message.assistant("history"), input])
+      state = %{state | runtime_context: %{relevant_memory: "recalled fact"}}
+      result = Turn.run_loop(state)
+
+      assert_receive {:provider_config, provider_config}
+      assert provider_config.system_prompt == "static"
+      assert provider_config.session_id == "child"
+      assert_receive {:provider_messages, [old, history, projected]}
+      assert [old, history] == Enum.take(state.messages, 2)
+      assert Enum.take(projected.content, 2) == input.content
+      assert List.last(projected.content).text =~ "active_handoff_id: handoff"
+      assert List.last(projected.content).text =~ "recalled fact"
+      assert Enum.take(result.messages, 2) == Enum.take(state.messages, 2)
+      assert Enum.at(result.messages, 2).content == input.content
+      assert Enum.at(result.messages, 2).runtime_context["text"] =~ "recalled fact"
     end
 
     test "recovers from prompt-too-long by compacting and retrying" do
@@ -901,6 +975,7 @@ defmodule Handbean.Agent.TurnTest do
         model: "fake",
         max_turns: 50,
         max_tokens: 10_000,
+        allowed_tools: ["read"],
         provider_config: %{error: error, notify: self(), max_retries: 0}
       }
 

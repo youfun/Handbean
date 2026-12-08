@@ -21,11 +21,9 @@ defmodule Handbean.Tool.Builtin.CodeSearch do
 
   @impl true
   def description do
-    "Find code locations in the workspace, or under an explicitly approved external path (automatic in yolo), by symbol, path, or meaning. " <>
-      "Returns path and line numbers, not file contents; use read to inspect a hit. " <>
-      "Without an embeddings config this is keyword/token search, not natural-language search. " <>
-      "A keyword miss or index=partial does not mean the repository has no other matches. " <>
-      "Use grep for exact text or regex."
+    "Locate code by symbol/path/meaning; returns paths/lines, not contents (use read). " <>
+      "External paths need explicit approval unless yolo. Without embeddings this is keyword/token, " <>
+      "not natural-language search; a miss or index=partial does not establish absence. Use grep for exact text/regex."
   end
 
   @impl true
@@ -48,7 +46,7 @@ defmodule Handbean.Tool.Builtin.CodeSearch do
         path: %{
           type: "string",
           description:
-            "Optional workspace-relative prefix; an external path requires per-call approval unless the run is yolo"
+            "Workspace-relative prefix; external paths need per-call approval unless yolo"
         },
         glob: %{type: "string", description: "Optional suffix filter such as .ex"}
       },

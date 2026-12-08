@@ -40,6 +40,42 @@ defmodule Handbean.Agent.Provider.CodexTest do
   defp sse(conn, body),
     do: conn |> put_resp_content_type("text/event-stream") |> send_resp(200, body)
 
+  test "cache opt-out and explicit keys preserve session fallback and tool definitions" do
+    cases = [
+      {%{}, "handbean", "auto"},
+      {%{session_id: "session-a"}, "session-a", "auto"},
+      {%{prompt_cache_key: "cache-a", session_id: "session-a"}, "cache-a", "auto"},
+      {%{prompt_cache_key: false, session_id: "session-a", tool_choice: "none"}, nil, "none"},
+      {%{prompt_cache_key: false}, nil, "auto"},
+      {%{include: []}, "handbean", "auto"}
+    ]
+
+    for {overrides, cache_key, tool_choice} <- cases do
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = read_body(conn)
+        body = Handbean.JSON.decode!(body)
+
+        if cache_key do
+          assert body["prompt_cache_key"] == cache_key
+        else
+          refute Map.has_key?(body, "prompt_cache_key")
+        end
+
+        assert body["tool_choice"] == tool_choice
+        assert body["include"] == Map.get(overrides, :include, ["reasoning.encrypted_content"])
+        assert [%{"type" => "function", "name" => "read"}] = body["tools"]
+        sse(conn, completed([text_item("ok")]))
+      end)
+
+      assert {:ok, _} =
+               Codex.complete(
+                 [Message.user("Hi")],
+                 [%{name: "read", description: "Read", input_schema: %{}}],
+                 Map.merge(config(), overrides)
+               )
+    end
+  end
+
   test "OAuth requests reject a replaced login rather than sending history to the new account" do
     dir = Path.join(System.tmp_dir!(), "codex-generation-#{System.unique_integer([:positive])}")
     previous = System.get_env("HANDBEAN_AUTH_FILE")
@@ -435,6 +471,26 @@ defmodule Handbean.Agent.Provider.CodexTest do
     assert reason =~ ":closed"
     assert reason =~ "replayed once"
     refute reason =~ "not replayed"
+  end
+
+  test "single-attempt requests never replay a header disconnect" do
+    parent = self()
+
+    Req.Test.stub(__MODULE__, fn conn ->
+      send(parent, :single_attempt)
+      Req.Test.transport_error(conn, :closed)
+    end)
+
+    assert {:error, reason} =
+             Codex.complete(
+               [Message.user("title")],
+               [],
+               Map.put(config(), :transport_attempts, 1)
+             )
+
+    assert reason =~ "not replayed"
+    assert_received :single_attempt
+    refute_received :single_attempt
   end
 
   test "Codex error bodies are surfaced without echoing the raw payload" do

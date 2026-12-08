@@ -18,6 +18,33 @@ defmodule Handbean.Agent.Provider.Retry do
   @default_max_retries 3
   @default_retry_delay_base_ms 500
 
+  @hard_quota_phrases [
+    "usage limit reached",
+    "insufficient_quota",
+    "exceeded your current quota",
+    "quota_exceeded",
+    "quota exceeded",
+    "billing",
+    "out of credits",
+    "insufficient credits",
+    "credit balance",
+    "insufficient_balance",
+    "spending limit"
+  ]
+
+  @doc "Whether an error indicates exhausted account credit rather than a transient rate limit."
+  @spec hard_quota_exhausted?(term()) :: boolean()
+  def hard_quota_exhausted?(reason) when is_binary(reason),
+    do: String.contains?(String.downcase(reason), @hard_quota_phrases)
+
+  def hard_quota_exhausted?(reason) when is_map(reason),
+    do: Enum.any?(Map.values(reason), &hard_quota_exhausted?/1)
+
+  def hard_quota_exhausted?(reason) when is_list(reason),
+    do: Enum.any?(reason, &hard_quota_exhausted?/1)
+
+  def hard_quota_exhausted?(_reason), do: false
+
   # ── Retry classification ──────────────────────────────────────────────
 
   @doc """
@@ -30,39 +57,43 @@ defmodule Handbean.Agent.Provider.Retry do
   Returns `true` if the error is transient and worth retrying.
   """
   @spec retryable?(term()) :: boolean()
+  def retryable?(reason), do: not hard_quota_exhausted?(reason) and transient?(reason)
 
-  def retryable?("HTTP 408:" <> _), do: true
-  def retryable?("HTTP 429:" <> _), do: true
-  def retryable?("HTTP 500:" <> _), do: true
-  def retryable?("HTTP 502:" <> _), do: true
-  def retryable?("HTTP 503:" <> _), do: true
-  def retryable?("HTTP 504:" <> _), do: true
-  def retryable?("HTTP 520:" <> _), do: true
-  def retryable?("HTTP 524:" <> _), do: true
+  defp transient?("HTTP 408:" <> _), do: true
+  defp transient?("HTTP 429:" <> _), do: true
+  defp transient?("HTTP 500:" <> _), do: true
+  defp transient?("HTTP 502:" <> _), do: true
+  defp transient?("HTTP 503:" <> _), do: true
+  defp transient?("HTTP 504:" <> _), do: true
+  defp transient?("HTTP 520:" <> _), do: true
+  defp transient?("HTTP 524:" <> _), do: true
 
-  def retryable?("rate_limit_error:" <> _), do: true
-  def retryable?("rate_limit_exceeded:" <> _), do: true
-  def retryable?("overloaded_error:" <> _), do: true
-  def retryable?("server_error:" <> _), do: true
+  defp transient?("rate_limit_error:" <> _), do: true
+  defp transient?("rate_limit_exceeded:" <> _), do: true
+  defp transient?("overloaded_error:" <> _), do: true
+  defp transient?("server_error:" <> _), do: true
 
-  def retryable?("RESOURCE_EXHAUSTED:" <> _), do: true
-  def retryable?("INTERNAL:" <> _), do: true
-  def retryable?("UNAVAILABLE:" <> _), do: true
+  defp transient?("RESOURCE_EXHAUSTED:" <> _), do: true
+  defp transient?("INTERNAL:" <> _), do: true
+  defp transient?("UNAVAILABLE:" <> _), do: true
 
-  def retryable?("HTTP request failed: " <> rest) do
+  defp transient?("HTTP request failed: " <> rest) do
     String.contains?(rest, "econnrefused") or
       String.contains?(rest, "closed") or
       String.contains?(rest, "timeout") or
       String.contains?(rest, "unprocessed")
   end
 
-  def retryable?(:timeout), do: true
+  defp transient?(:timeout), do: true
 
-  def retryable?(%{status: status}) when is_integer(status), do: retryable_status?(status)
+  defp transient?(%{status: status}) when is_integer(status), do: retryable_status?(status)
 
-  def retryable?(%{reason: reason}) when is_binary(reason), do: retryable?(reason)
+  defp transient?(%{reason: reason}) when is_binary(reason), do: retryable?(reason)
 
-  def retryable?(_), do: false
+  defp transient?(%{"status" => status}) when is_integer(status), do: retryable_status?(status)
+  defp transient?(%{"reason" => reason}) when is_binary(reason), do: retryable?(reason)
+
+  defp transient?(_), do: false
 
   @doc """
   Check whether a given HTTP status code is retryable.
